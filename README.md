@@ -5,6 +5,10 @@
 <p><strong>Adapting a Shared Drafting Core to Heterogeneous Target LLMs via Linear Interfaces</strong></p>
 
 <p>
+  <img src="assets/hero.jpg" alt="ShareDraft Architecture Overview" width="94%">
+</p>
+
+<p>
   <a href="https://lazycat1119.github.io/posts/sharedraft/"><img src="https://img.shields.io/badge/Blog-中文-D4653F?style=flat-square&logo=readthedocs&logoColor=white" alt="Blog ZH"></a>
   <a href="https://lazycat1119.github.io/posts/sharedraft/en/"><img src="https://img.shields.io/badge/Blog-English-2A6F82?style=flat-square&logo=readthedocs&logoColor=white" alt="Blog EN"></a>
   <a href="#citation"><img src="https://img.shields.io/badge/arXiv-Coming%20Soon-7A7A7A?style=flat-square&logo=arxiv&logoColor=white" alt="arXiv"></a>
@@ -22,10 +26,6 @@
   <a href="#serving-in-sglang">Serving</a> &nbsp;·&nbsp;
   <a href="#citation">Citation</a>
 </p>
-
-<br>
-
-<img src="assets/hero.jpg" alt="ShareDraft Architecture Overview" width="94%">
 
 </div>
 
