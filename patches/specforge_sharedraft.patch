@@ -279,16 +279,16 @@ diff --git a/specforge/modeling/target/target_utils.py b/specforge/modeling/targ
              instance.lm_head_mup_folded = float(mup_multiplier)
  
 +        # 4b. Gemma-3 scaled word embedding parity with SGLang Gemma3TextScaledWordEmbedding
-+        # (embed_tokens output is scaled by sqrt(hidden_size), lm_head stays UNSCALED)
++        # (embed_tokens output is scaled by sqrt(hidden_size); lm_head stays unscaled)
 +        if getattr(text_config, "model_type", "") in ("gemma3", "gemma3_text"):
-+            import math as _math
-+            _escale = _math.sqrt(int(text_config.hidden_size))
-+            # Detach/clone so tied lm_head.weight remains unscaled!
++            import math
++            embed_scale = math.sqrt(int(text_config.hidden_size))
++            # Detach/clone so tied lm_head.weight remains unscaled.
 +            instance.lm_head.weight = nn.Parameter(instance.lm_head.weight.detach().clone())
 +            instance.embed_tokens.weight = nn.Parameter(
-+                (instance.embed_tokens.weight.detach().float() * _escale).to(instance.embed_tokens.weight.dtype)
++                (instance.embed_tokens.weight.detach().float() * embed_scale).to(instance.embed_tokens.weight.dtype)
 +            )
-+            print(f"[Gemma3] Applied embed_scale=sqrt({int(text_config.hidden_size)})={_escale:.4f} to embed_tokens only (lm_head unscaled)")
++            print(f"[Gemma3] Applied embed_scale=sqrt({int(text_config.hidden_size)})={embed_scale:.4f} to embed_tokens only (lm_head unscaled)")
 +
          # 5. Move to Device & Freeze
          instance.to(device=device, dtype=dtype)

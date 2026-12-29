@@ -19,33 +19,35 @@ from sharedraft.utils import load_weights_any
 def merge_lora_state_dict(raw_sd: dict, lora_rank: int, lora_alpha: float) -> tuple[dict, int]:
     scaling = float(lora_alpha) / float(lora_rank) if lora_rank > 0 else 0.0
     merged = {}
-    base_keys = [k for k in raw_sd if k.endswith(".base.weight")]
+    base_keys = [key for key in raw_sd if key.endswith(".base.weight")]
     handled = set()
-    for bk in base_keys:
-        prefix = bk[: -len(".base.weight")]
-        ak, bk2 = f"{prefix}.lora_A.weight", f"{prefix}.lora_B.weight"
-        handled.update([bk, ak, bk2])
-        W = raw_sd[bk].float()
-        if ak in raw_sd and bk2 in raw_sd:
-            W = W + (raw_sd[bk2].float() @ raw_sd[ak].float()) * scaling
-        merged[f"{prefix}.weight"] = W.to(torch.bfloat16).contiguous()
 
-    for k, v in raw_sd.items():
-        if k in handled or ".lora_" in k or ".base." in k:
+    for base_key in base_keys:
+        prefix = base_key[: -len(".base.weight")]
+        lora_a_key = f"{prefix}.lora_A.weight"
+        lora_b_key = f"{prefix}.lora_B.weight"
+        handled.update((base_key, lora_a_key, lora_b_key))
+        weight = raw_sd[base_key].float()
+        if lora_a_key in raw_sd and lora_b_key in raw_sd:
+            weight = weight + (raw_sd[lora_b_key].float() @ raw_sd[lora_a_key].float()) * scaling
+        merged[f"{prefix}.weight"] = weight.to(torch.bfloat16).contiguous()
+
+    for key, value in raw_sd.items():
+        if key in handled or ".lora_" in key or ".base." in key:
             continue
-        merged[k] = v.to(torch.bfloat16).contiguous() if v.is_floating_point() else v.contiguous()
+        merged[key] = value.to(torch.bfloat16).contiguous() if value.is_floating_point() else value.contiguous()
     return merged, len(base_keys)
 
 
 def verify_core_unchanged(src_dir: Path, exported_sd: dict, prefixes: tuple[str, ...]):
-    src_sd = load_weights_any(src_dir)
+    src_state_dict = load_weights_any(src_dir)
     checked, max_diff = 0, 0.0
-    for k, sv in src_sd.items():
-        if not any(k.startswith(p) for p in prefixes):
+    for key, src_tensor in src_state_dict.items():
+        if not any(key.startswith(prefix) for prefix in prefixes):
             continue
-        if k not in exported_sd:
-            raise AssertionError(f"Missing core tensor {k} in exported checkpoint")
-        diff = float((exported_sd[k].float() - sv.to(torch.bfloat16).float()).abs().max().item())
+        if key not in exported_sd:
+            raise AssertionError(f"Missing core tensor {key} in exported checkpoint")
+        diff = float((exported_sd[key].float() - src_tensor.to(torch.bfloat16).float()).abs().max().item())
         max_diff = max(max_diff, diff)
         checked += 1
     if checked == 0:
@@ -56,60 +58,60 @@ def verify_core_unchanged(src_dir: Path, exported_sd: dict, prefixes: tuple[str,
 
 
 def main():
-    p = argparse.ArgumentParser(description="Export ShareDraft checkpoint to SGLang-ready HuggingFace directory.")
-    p.add_argument("--family", choices=["dflash", "eagle3", "dspark"], default="dflash")
-    p.add_argument("--checkpoint", required=True, help="SpecForge step directory containing training_state.pt")
-    p.add_argument("--draft-config", required=True, help="Draft model config.json path")
-    p.add_argument("--output-dir", required=True)
-    p.add_argument("--lora-rank", type=int, default=0)
-    p.add_argument("--lora-alpha", type=float, default=0.0)
-    p.add_argument("--target-hidden-size", type=int, default=0)
-    p.add_argument("--block-size", type=int, default=16)
-    p.add_argument("--vocab-map", default="", help="EAGLE-3 vocab_map.pt containing d2t/t2d")
-    p.add_argument("--copy-mask-embed", default="", help="Optional src_mask_embed.pt to copy alongside weights")
-    p.add_argument("--verify-core-src", default="", help="Optional source drafter dir for bit-exact core check")
-    p.add_argument("--core-prefixes", default="", help="Comma-separated core prefixes (auto by family if omitted)")
-    args = p.parse_args()
+    parser = argparse.ArgumentParser(description="Export ShareDraft checkpoint to SGLang-ready HuggingFace directory.")
+    parser.add_argument("--family", choices=["dflash", "eagle3", "dspark"], default="dflash")
+    parser.add_argument("--checkpoint", required=True, help="SpecForge step directory containing training_state.pt")
+    parser.add_argument("--draft-config", required=True, help="Draft model config.json path")
+    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--lora-rank", type=int, default=0)
+    parser.add_argument("--lora-alpha", type=float, default=0.0)
+    parser.add_argument("--target-hidden-size", type=int, default=0)
+    parser.add_argument("--block-size", type=int, default=16)
+    parser.add_argument("--vocab-map", default="", help="EAGLE-3 vocab_map.pt containing d2t/t2d")
+    parser.add_argument("--copy-mask-embed", default="", help="Optional src_mask_embed.pt to copy alongside weights")
+    parser.add_argument("--verify-core-src", default="", help="Optional source drafter dir for bit-exact core check")
+    parser.add_argument("--core-prefixes", default="", help="Comma-separated core prefixes (auto by family if omitted)")
+    args = parser.parse_args()
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     state = torch.load(str(Path(args.checkpoint) / "training_state.pt"), map_location="cpu", weights_only=False)
-    exported, n_merged = merge_lora_state_dict(state["draft_state_dict"], args.lora_rank, args.lora_alpha)
+    exported, num_merged = merge_lora_state_dict(state["draft_state_dict"], args.lora_rank, args.lora_alpha)
 
     if args.family == "eagle3" and args.vocab_map:
-        vm = torch.load(args.vocab_map, map_location="cpu", weights_only=False)
-        for bk in ("d2t", "t2d"):
-            if bk not in exported and bk in vm:
-                exported[bk] = vm[bk].contiguous()
+        vocab_map = torch.load(args.vocab_map, map_location="cpu", weights_only=False)
+        for key in ("d2t", "t2d"):
+            if key not in exported and key in vocab_map:
+                exported[key] = vocab_map[key].contiguous()
 
     if args.verify_core_src:
         if args.core_prefixes:
-            prefs = tuple(x.strip() for x in args.core_prefixes.split(",") if x.strip())
+            core_prefixes = tuple(x.strip() for x in args.core_prefixes.split(",") if x.strip())
         elif args.family == "eagle3":
-            prefs = ("midlayer.",)
+            core_prefixes = ("midlayer.",)
         else:
-            prefs = ("layers.", "norm.")
-        verify_core_unchanged(Path(args.verify_core_src), exported, prefs)
+            core_prefixes = ("layers.", "norm.")
+        verify_core_unchanged(Path(args.verify_core_src), exported, core_prefixes)
 
     save_file(exported, str(out_dir / "model.safetensors"))
 
-    cfg = json.loads(Path(args.draft_config).read_text(encoding="utf-8"))
+    draft_cfg = json.loads(Path(args.draft_config).read_text(encoding="utf-8"))
     if args.family == "dflash":
-        cfg["architectures"] = ["DFlashDraftModel"]
-        cfg["block_size"] = int(args.block_size)
+        draft_cfg["architectures"] = ["DFlashDraftModel"]
+        draft_cfg["block_size"] = int(args.block_size)
         if args.target_hidden_size > 0:
-            cfg["target_hidden_size"] = int(args.target_hidden_size)
-            cfg["use_io_adapters"] = True
+            draft_cfg["target_hidden_size"] = int(args.target_hidden_size)
+            draft_cfg["use_io_adapters"] = True
     elif args.family == "eagle3":
-        cfg["architectures"] = ["LlamaForCausalLMEagle3"]
+        draft_cfg["architectures"] = ["LlamaForCausalLMEagle3"]
     else:
-        cfg["architectures"] = ["DSparkDraftModel"]
-    (out_dir / "config.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        draft_cfg["architectures"] = ["DSparkDraftModel"]
+    (out_dir / "config.json").write_text(json.dumps(draft_cfg, indent=2) + "\n", encoding="utf-8")
 
     if args.copy_mask_embed and Path(args.copy_mask_embed).is_file():
         shutil.copy2(args.copy_mask_embed, out_dir / "src_mask_embed.pt")
 
-    print(f"[Export:{args.family}] DONE -> {out_dir} (tensors={len(exported)}, merged_lora={n_merged})", flush=True)
+    print(f"[Export:{args.family}] DONE -> {out_dir} (tensors={len(exported)}, merged_lora={num_merged})", flush=True)
 
 
 if __name__ == "__main__":

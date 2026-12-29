@@ -46,7 +46,7 @@
 
 **ShareDraft** adapts an existing speculative drafter to new target LLMs without training a draft model from scratch. It separates **local next-token drafting** (a shared, frozen drafting core) from **hidden-space coordinate conversion** (three lightweight linear interfaces: `emb_proj`, `fc`, and `out_proj` plus `hidden_norm`):
 
-- **Closed-Form GLS Alignment**: Initializes `emb_proj`, `fc` (with Frobenius-norm matching $\|\mathbf{W}_{\mathrm{fc}}\|_F = \|\mathbf{W}_{\mathrm{fc}}^{\mathrm{src}}\|_F$), and frequency-weighted adjoint `out_proj` using 512 disjoint calibration prompts.
+- **Closed-Form GLS Alignment**: Initializes `emb_proj`, `fc` (with Frobenius-norm matching $`\lVert \mathbf{W}_{\mathrm{fc}} \rVert_F = \lVert \mathbf{W}_{\mathrm{fc}}^{\mathrm{src}} \rVert_F`$), and frequency-weighted adjoint `out_proj` using 512 disjoint calibration prompts.
 - **`<10%` Native Drafter Parameters & `0.4%–1.6%` Data**: Freezes the drafting core bit-for-bit (`max_abs_diff = 0.0`) and updates only **`7.2%–9.1%`** of a native drafter's parameters on **2K–12K** on-policy target samples (`~1.2h` on 2×H200 for 2K, vs. 800K for training from scratch).
 - **Universal Across Reuse Axes & Drafter Families**: Works across **0-step quantization** (FP8 / AWQ / INT4), post-training, model scaling (**4B → 397B**), Dense → MoE, cross-attention (Full → Hybrid Linear), cross-family transfer (**Qwen / Llama / GLM-4 / Gemma-3**), and generalizes cleanly to **DFlash**, **EAGLE-3**, and **DSpark**.
 
@@ -92,9 +92,9 @@ bash scripts/apply_patches.sh --specforge-dir /path/to/SpecForge
 - [`patches/specforge_sharedraft.patch`](patches/specforge_sharedraft.patch) (5 files):
   - `specforge/modeling/draft/dflash.py`: Adds optional `emb_proj` and `out_proj` linear I/O interfaces (`use_io_adapters`, `target_hidden_size`) inherited by both DFlash and DSpark.
   - `specforge/training/assembly.py`: Adds prefix-based selective freezing (`SPECFORGE_TRAINABLE_PREFIXES`) and optional core-layer LoRA wrapping (`SPECFORGE_DRAFTER_LORA_RANK`).
-  - `specforge/optimizer.py`: Adds configurable Adam $\beta_2$ (`SPECFORGE_ADAM_BETA2`), cosine floor (`SPECFORGE_COSINE_MIN_LR_RATIO`), and optional interface/body differential learning rates (`SPECFORGE_BODY_LR_SCALE`).
+  - `specforge/optimizer.py`: Adds configurable Adam $`\beta_2`$ (`SPECFORGE_ADAM_BETA2`), cosine floor (`SPECFORGE_COSINE_MIN_LR_RATIO`), and optional interface/body differential learning rates (`SPECFORGE_BODY_LR_SCALE`).
   - `specforge/data/template.py`: Registers the `glm4` chat template.
-  - `specforge/modeling/target/target_utils.py`: Fixes VLM/Gemma-3 tied-weight resolution and applies $\sqrt{d_T}$ input-embedding scaling for Gemma-3 parity while keeping `lm_head` unscaled.
+  - `specforge/modeling/target/target_utils.py`: Fixes VLM/Gemma-3 tied-weight resolution and applies $`\sqrt{d_T}`$ input-embedding scaling for Gemma-3 parity while keeping `lm_head` unscaled.
 - [`patches/sglang_sharedraft.patch`](patches/sglang_sharedraft.patch):
   - Adds `emb_proj` / `out_proj`, pinned source mask-token embedding (`src_mask_embed.pt`), and auxiliary hidden-state capture support for Gemma-3 and GLM-4 in SGLang.
 
@@ -173,7 +173,7 @@ LOSS_TYPE=dflash STEPS=600 bash scripts/run_dflash.sh
 
 ### 2. Cross-Attention & Cross-Family Transfer (`Δ_op > 0`): LoRA / Gradual Unfreezing / Diff-LR
 
-When the underlying attention operator changes (e.g., Full Attention `Qwen3-4B-DFlash` → Hybrid Linear `Qwen3.5-4B`) or across model families (`Llama-3.1-8B`, `GLM-4-32B`, `Gemma-3-27B`), pure linear interfaces already recover 70–85% of native acceptance length. To further close the operator gap $\Delta_{\mathrm{op}}$, lightly adapt core layers using **LoRA** (folded cleanly back into standard weights at export) or **gradual layer unfreezing**:
+When the underlying attention operator changes (e.g., Full Attention `Qwen3-4B-DFlash` → Hybrid Linear `Qwen3.5-4B`) or across model families (`Llama-3.1-8B`, `GLM-4-32B`, `Gemma-3-27B`), pure linear interfaces already recover 70–85% of native acceptance length. To further close the operator gap $`\Delta_{\mathrm{op}}`$, lightly adapt core layers using **LoRA** (folded cleanly back into standard weights at export) or **gradual layer unfreezing**:
 
 ```bash
 # Option A: Interface + Core LoRA (rank=64, alpha=128; automatically merged on export)
@@ -287,7 +287,7 @@ ShareDraft's training scripts are designed so long runs and multi-GPU jobs recov
   - `extract_hidden_states.py` and `extract_hidden_states_sglang.py` write via atomic `.ckpt.tmp` → `os.replace()` and remove incomplete `.ckpt.tmp` files on startup before skipping finished samples.
   - `run_dflash.sh`, `run_eagle3.sh`, and `run_dspark.sh` automatically reuse an existing `init_${TAG}_cf/` alignment unless `FORCE_ALIGN=1` is set.
 - **Bit-Exact Core Verification**: In interface-only mode (`LORA_RANK=0`, `UNFREEZE_LAYERS=0`), `export_checkpoint.py` verifies `max_abs_diff == 0.0` against the source drafter on every frozen core tensor (`layers.*`, `norm.*` for DFlash/DSpark; `midlayer.*` for EAGLE-3).
-- **Cross-Family Numerical Parity**: `align_dflash.py` automatically detects Gemma-3 (`model_type in {gemma3, gemma3_text}`) to match SGLang's $\sqrt{d_T}$ input-embedding scaling and pins `src_mask_embed.pt` so reserved mask tokens preserve source-core geometry.
+- **Cross-Family Numerical Parity**: `align_dflash.py` automatically detects Gemma-3 (`model_type in {gemma3, gemma3_text}`) to match SGLang's $`\sqrt{d_T}`$ input-embedding scaling and pins `src_mask_embed.pt` so reserved mask tokens preserve source-core geometry.
 
 <details>
 <summary><b>Complete Environment Variable Reference (<code>scripts/run_dflash.sh</code>)</b></summary>
@@ -296,11 +296,11 @@ ShareDraft's training scripts are designed so long runs and multi-GPU jobs recov
 | :--- | :---: | :--- |
 | `GPUS` / `NPROC` | `0,1` / `2` | Visible CUDA devices and training worker count |
 | `STEPS` | `600` | Optimization steps (`600` for 2K, `2400` for 12K at `EFF_BS=32`) |
-| `LR` | `6e-4` | Peak AdamW learning rate ($\beta_2=0.95$, cosine decay to $0.1\times$ LR) |
+| `LR` | `6e-4` | Peak AdamW learning rate ($`\beta_2 = 0.95`$, cosine decay to $`0.1\times`$ LR) |
 | `MICRO_BS` / `EFF_BS` | `2` / `32` | Per-GPU micro-batch size (lower to `1` on tighter VRAM) and global batch size |
 | `BLOCK_SIZE` | `16` | Speculative draft block size (`16` for Qwen/GLM/Gemma, `10` for Llama-3) |
 | `LOSS_TYPE` / `DPACE_ALPHA` | `dpace` / `0.5` | Training objective (`dpace` or vanilla CE `dflash`) |
-| `LORA_RANK` | `0` | Core LoRA rank (`0` = frozen core; `64` recommended when $\Delta_{\mathrm{op}} > 0$) |
+| `LORA_RANK` | `0` | Core LoRA rank (`0` = frozen core; `64` recommended when $`\Delta_{\mathrm{op}} > 0`$) |
 | `UNFREEZE_LAYERS` | `0` | Number of leading core layers to unfreeze alongside interfaces (`0..3`) |
 | `BODY_LR_SCALE` | `""` | Optional differential LR multiplier for core layers (e.g., `0.1`) |
 | `DEVICE_MAP_AUTO` | `0` | Set `1` to shard 70B+ targets across GPUs during alignment & extraction |

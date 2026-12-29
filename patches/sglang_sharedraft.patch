@@ -78,13 +78,13 @@
              mask_token_id=self._mask_token_id_override,
          )
 +        self._pinned_mask_embed = None
-+        _draft_dir = getattr(server_args, "speculative_draft_model_path", None)
-+        if _draft_dir:
-+            _pin_path = os.path.join(str(_draft_dir), "src_mask_embed.pt")
-+            if os.path.isfile(_pin_path):
-+                _t = torch.load(_pin_path, map_location="cpu", weights_only=True)
-+                self._pinned_mask_embed = _t.to(device=self.device, dtype=torch.bfloat16).view(1, -1).contiguous()
-+                logger.info("DFLASH loaded pinned mask embed from %s shape=%s norm=%.4f", _pin_path, tuple(self._pinned_mask_embed.shape), float(self._pinned_mask_embed.float().norm().item()))
++        draft_dir = getattr(server_args, "speculative_draft_model_path", None)
++        if draft_dir:
++            pinned_mask_path = os.path.join(str(draft_dir), "src_mask_embed.pt")
++            if os.path.isfile(pinned_mask_path):
++                pinned_mask = torch.load(pinned_mask_path, map_location="cpu", weights_only=True)
++                self._pinned_mask_embed = pinned_mask.to(device=self.device, dtype=torch.bfloat16).view(1, -1).contiguous()
++                logger.info("DFLASH loaded pinned mask embed from %s shape=%s norm=%.4f", pinned_mask_path, tuple(self._pinned_mask_embed.shape), float(self._pinned_mask_embed.float().norm().item()))
          target_model = self._target_worker.model_runner.model
          self._noise_embed_scale = (
              float(target_model.get_dflash_noise_embedding_scale())
@@ -113,8 +113,8 @@
 +        if hasattr(self.draft_model, "project_input_embeds"):
 +            input_embeds = self.draft_model.project_input_embeds(input_embeds)
 +        if self._pinned_mask_embed is not None:
-+            _m = (block_ids.view(-1) == self._mask_token_id).unsqueeze(-1)
-+            input_embeds = torch.where(_m, self._pinned_mask_embed.to(input_embeds.dtype), input_embeds)
++            is_mask = (block_ids.view(-1) == self._mask_token_id).unsqueeze(-1)
++            input_embeds = torch.where(is_mask, self._pinned_mask_embed.to(input_embeds.dtype), input_embeds)
  
          positions = positions_2d.reshape(-1)
          verify_out_cache_loc = verify_out_cache_loc_2d.reshape(-1)
@@ -129,7 +129,7 @@
  
          if batch.seq_lens_cpu is not None:
              draft_seq_lens_cpu = batch.seq_lens_cpu + gamma
---- srt/models/gemma3_causal.py.pre_w5.bak	2026-12-22 13:21:11.024668267 +0000
+--- srt/models/gemma3_causal.py.orig	2026-12-22 13:21:11.024668267 +0000
 +++ srt/models/gemma3_causal.py	2026-12-22 13:21:11.028668201 +0000
 @@ -640,7 +640,7 @@
          if _is_cpu and _is_cpu_amx_available:
@@ -171,7 +171,7 @@
      def _shard_weight(self, weight: torch.Tensor) -> torch.Tensor:
          """Shard a full embedding/lm_head weight along vocab dim for the current TP rank.
  
---- srt/models/gemma3_mm.py.pre_w5.bak	2026-12-22 13:21:11.092667142 +0000
+--- srt/models/gemma3_mm.py.orig	2026-12-22 13:21:11.092667142 +0000
 +++ srt/models/gemma3_mm.py	2026-12-22 13:21:11.092667142 +0000
 @@ -387,7 +387,7 @@
  
@@ -195,7 +195,7 @@
 +
  
  EntryClass = Gemma3ForConditionalGeneration
---- srt/models/glm4.py.pre_w5.bak	2026-12-22 13:21:11.152666149 +0000
+--- srt/models/glm4.py.orig	2026-12-22 13:21:11.152666149 +0000
 +++ srt/models/glm4.py	2026-12-22 13:21:11.156666082 +0000
 @@ -369,6 +369,10 @@
                  forward_batch,

@@ -42,64 +42,64 @@ def main():
     from specforge.distributed import destroy_distributed, get_tp_group, init_distributed, is_tp_rank_0
     from specforge.offline_capture import load_offline_capture
 
-    ap = argparse.ArgumentParser(description="SGLang TP offline hidden-state extractor for large/FP8 MoE targets.")
-    ap.add_argument("--model-path", required=True)
-    ap.add_argument("--data-path", required=True)
-    ap.add_argument("--output-path", required=True)
-    ap.add_argument("--target-layer-ids", required=True)
-    ap.add_argument("--cal-prompts-path", default="")
-    ap.add_argument("--cal-output-path", default="")
-    ap.add_argument("--cal-limit", type=int, default=512)
-    ap.add_argument("--max-doc-tokens", type=int, default=256)
-    ap.add_argument("--max-length", type=int, default=4096)
-    ap.add_argument("--tp-size", type=int, default=4)
-    ap.add_argument("--group-size", type=int, default=500)
-    ap.add_argument("--mem-fraction-static", type=float, default=0.80)
-    ap.add_argument("--context-length", type=int, default=8192)
-    ap.add_argument("--attention-backend", default="triton")
-    ap.add_argument("--no-mamba", action="store_true")
-    ap.add_argument("--trust-remote-code", action="store_true")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser(description="SGLang TP offline hidden-state extractor for large/FP8 MoE targets.")
+    parser.add_argument("--model-path", required=True)
+    parser.add_argument("--data-path", required=True)
+    parser.add_argument("--output-path", required=True)
+    parser.add_argument("--target-layer-ids", required=True)
+    parser.add_argument("--cal-prompts-path", default="")
+    parser.add_argument("--cal-output-path", default="")
+    parser.add_argument("--cal-limit", type=int, default=512)
+    parser.add_argument("--max-doc-tokens", type=int, default=256)
+    parser.add_argument("--max-length", type=int, default=4096)
+    parser.add_argument("--tp-size", type=int, default=4)
+    parser.add_argument("--group-size", type=int, default=500)
+    parser.add_argument("--mem-fraction-static", type=float, default=0.80)
+    parser.add_argument("--context-length", type=int, default=8192)
+    parser.add_argument("--attention-backend", default="triton")
+    parser.add_argument("--no-mamba", action="store_true")
+    parser.add_argument("--trust-remote-code", action="store_true")
+    args = parser.parse_args()
 
     layer_ids = [int(x.strip()) for x in args.target_layer_ids.split(",") if x.strip()]
     init_distributed(timeout=2000, tp_size=args.tp_size)
     tp_group = get_tp_group()
-    rank0 = is_tp_rank_0()
-    t0 = time.time()
+    is_rank0 = is_tp_rank_0()
+    start_time = time.time()
 
     out_root = Path(args.output_path)
     cal_root = Path(args.cal_output_path) if args.cal_output_path else None
-    if rank0:
+    if is_rank0:
         out_root.mkdir(parents=True, exist_ok=True)
-        for tmp in out_root.rglob("*.ckpt.tmp"):
-            tmp.unlink(missing_ok=True)
+        for tmp_file in out_root.rglob("*.ckpt.tmp"):
+            tmp_file.unlink(missing_ok=True)
         if cal_root is not None:
             cal_root.mkdir(parents=True, exist_ok=True)
-            for tmp in cal_root.rglob("*.ckpt.tmp"):
-                tmp.unlink(missing_ok=True)
+            for tmp_file in cal_root.rglob("*.ckpt.tmp"):
+                tmp_file.unlink(missing_ok=True)
     dist.barrier()
 
-    rows, seen = [], set()
-    with Path(args.data_path).open(encoding="utf-8") as f:
-        for line in f:
+    rows, seen_ids = [], set()
+    with Path(args.data_path).open(encoding="utf-8") as handle:
+        for line in handle:
             if not line.strip():
                 continue
             try:
-                r = json.loads(line)
+                record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            rid = r.get("id")
-            if rid is not None and rid in seen:
+            record_id = record.get("id")
+            if record_id is not None and record_id in seen_ids:
                 continue
-            if rid is not None:
-                seen.add(rid)
-            rows.append(r)
+            if record_id is not None:
+                seen_ids.add(record_id)
+            rows.append(record)
 
     traj_items, skipped = [], 0
-    for idx, r in enumerate(rows):
-        p_ids, o_ids = r["prompt_ids"], r["output_ids"]
-        full_ids = (p_ids + o_ids)[: args.max_length]
-        mask = ([0] * len(p_ids) + [1] * len(o_ids))[: args.max_length]
+    for idx, record in enumerate(rows):
+        prompt_ids, output_ids = record["prompt_ids"], record["output_ids"]
+        full_ids = (prompt_ids + output_ids)[: args.max_length]
+        mask = ([0] * len(prompt_ids) + [1] * len(output_ids))[: args.max_length]
         if len(full_ids) < 6:
             skipped += 1
             continue
@@ -107,115 +107,124 @@ def main():
         if not has_consecutive_supervised_tokens(loss_mask):
             skipped += 1
             continue
-        grp = (idx // args.group_size) * args.group_size
-        grp_dir = out_root / f"rows_{grp:04d}_{grp + args.group_size - 1:04d}"
-        out_file = grp_dir / f"data_{idx:06d}.ckpt"
-        traj_items.append((idx, grp_dir, out_file, full_ids, loss_mask))
-    traj_items.sort(key=lambda x: (len(x[3]), x[0]))
+        group_start = (idx // args.group_size) * args.group_size
+        group_dir = out_root / f"rows_{group_start:04d}_{group_start + args.group_size - 1:04d}"
+        out_file = group_dir / f"data_{idx:06d}.ckpt"
+        traj_items.append((idx, group_dir, out_file, full_ids, loss_mask))
+    traj_items.sort(key=lambda item: (len(item[3]), item[0]))
 
-    if rank0:
-        need_traj = [not (it[2].exists() and it[2].stat().st_size > 0) for it in traj_items]
-        need_t = torch.tensor(need_traj, dtype=torch.bool, device="cuda")
+    if is_rank0:
+        need_traj = [not (item[2].exists() and item[2].stat().st_size > 0) for item in traj_items]
+        need_traj_tensor = torch.tensor(need_traj, dtype=torch.bool, device="cuda")
     else:
-        need_t = torch.zeros(len(traj_items), dtype=torch.bool, device="cuda")
+        need_traj_tensor = torch.zeros(len(traj_items), dtype=torch.bool, device="cuda")
     if traj_items:
-        dist.broadcast(need_t, src=0, group=tp_group)
-    todo_traj = [it for it, flg in zip(traj_items, need_t.cpu().tolist()) if flg]
+        dist.broadcast(need_traj_tensor, src=0, group=tp_group)
+    pending_traj = [item for item, needed in zip(traj_items, need_traj_tensor.cpu().tolist()) if needed]
 
-    todo_cal = []
+    pending_cal = []
     if args.cal_prompts_path and cal_root is not None:
-        tok = AutoTokenizer.from_pretrained(args.model_path, trust_remote_code=args.trust_remote_code)
-        cal_texts = [
-            json.loads(line)["prompt"]
-            for line in Path(args.cal_prompts_path).open(encoding="utf-8")
-            if line.strip()
-        ][: args.cal_limit]
+        tokenizer = AutoTokenizer.from_pretrained(args.model_path, trust_remote_code=args.trust_remote_code)
+        with Path(args.cal_prompts_path).open(encoding="utf-8") as handle:
+            cal_texts = [json.loads(line)["prompt"] for line in handle if line.strip()][: args.cal_limit]
         cal_items = []
-        for ci, txt in enumerate(cal_texts):
-            ids = tok.encode(txt, add_special_tokens=False)[: args.max_doc_tokens]
-            if len(ids) < 8:
+        for cal_idx, text in enumerate(cal_texts):
+            token_ids = tokenizer.encode(text, add_special_tokens=False)[: args.max_doc_tokens]
+            if len(token_ids) < 8:
                 continue
-            cal_items.append((ci, cal_root / f"cal_{ci:06d}.ckpt", ids))
-        if rank0:
-            need_cal = [not (it[1].exists() and it[1].stat().st_size > 0) for it in cal_items]
-            need_c = torch.tensor(need_cal, dtype=torch.bool, device="cuda")
+            cal_items.append((cal_idx, cal_root / f"cal_{cal_idx:06d}.ckpt", token_ids))
+        if is_rank0:
+            need_cal = [not (item[1].exists() and item[1].stat().st_size > 0) for item in cal_items]
+            need_cal_tensor = torch.tensor(need_cal, dtype=torch.bool, device="cuda")
         else:
-            need_c = torch.zeros(len(cal_items), dtype=torch.bool, device="cuda")
+            need_cal_tensor = torch.zeros(len(cal_items), dtype=torch.bool, device="cuda")
         if cal_items:
-            dist.broadcast(need_c, src=0, group=tp_group)
-        todo_cal = [it for it, flg in zip(cal_items, need_c.cpu().tolist()) if flg]
+            dist.broadcast(need_cal_tensor, src=0, group=tp_group)
+        pending_cal = [item for item, needed in zip(cal_items, need_cal_tensor.cpu().tolist()) if needed]
 
-    if rank0:
+    if is_rank0:
         print(
             f"[SGLang HS] model={args.model_path} layers={layer_ids} "
-            f"traj_todo={len(todo_traj)}/{len(traj_items)} (skipped={skipped}) cal_todo={len(todo_cal)}",
+            f"traj_todo={len(pending_traj)}/{len(traj_items)} (skipped={skipped}) cal_todo={len(pending_cal)}",
             flush=True,
         )
 
-    if not todo_traj and not todo_cal:
-        if rank0:
+    if not pending_traj and not pending_cal:
+        if is_rank0:
             print("[SGLang HS] All checkpoints already present; nothing to extract.", flush=True)
         destroy_distributed()
         return
 
-    sgl_kw = dict(
-        attention_backend=args.attention_backend,
-        mem_fraction_static=args.mem_fraction_static,
-        context_length=args.context_length,
-        disable_radix_cache=True,
-        disable_custom_all_reduce=(args.tp_size > 1),
-        max_running_requests=1,
-        max_total_tokens=args.context_length,
-    )
+    sglang_kwargs = {
+        "attention_backend": args.attention_backend,
+        "mem_fraction_static": args.mem_fraction_static,
+        "context_length": args.context_length,
+        "disable_radix_cache": True,
+        "disable_custom_all_reduce": args.tp_size > 1,
+        "max_running_requests": 1,
+        "max_total_tokens": args.context_length,
+    }
     if not args.no_mamba:
-        sgl_kw["mamba_ssm_dtype"] = "float32"
+        sglang_kwargs["mamba_ssm_dtype"] = "float32"
 
     try:
         target_model = load_offline_capture(
             args.model_path,
             torch_dtype="bfloat16",
             trust_remote_code=args.trust_remote_code,
-            **sgl_kw,
+            **sglang_kwargs,
         )
         target_model.set_capture_layers(layer_ids, capture_method="dflash")
-        if rank0:
-            print(f"[SGLang HS] Target loaded in {time.time() - t0:.1f}s", flush=True)
+        if is_rank0:
+            print(f"[SGLang HS] Target loaded in {time.time() - start_time:.1f}s", flush=True)
 
-        for k, (ci, cf, ids) in enumerate(todo_cal):
-            inp = torch.tensor([ids], dtype=torch.long, device="cuda")
-            att = torch.ones_like(inp)
-            cap = target_model.capture(input_ids=inp, attention_mask=att, loss_mask=att)
-            if rank0:
-                hs = cap.hidden_states[0].detach().cpu().to(torch.bfloat16).contiguous()
-                payload = {"doc_idx": ci, "input_ids": torch.tensor(ids, dtype=torch.long), "hidden_states": hs}
-                tmp = cf.with_suffix(".ckpt.tmp")
-                torch.save(payload, tmp)
-                os.replace(tmp, cf)
-                if (k + 1) % 100 == 0 or (k + 1) == len(todo_cal):
-                    print(f"[SGLang HS CAL] {k + 1}/{len(todo_cal)} ({time.time() - t0:.1f}s)", flush=True)
+        for step, (cal_idx, cal_file, token_ids) in enumerate(pending_cal, start=1):
+            input_tensor = torch.tensor([token_ids], dtype=torch.long, device="cuda")
+            attention_mask = torch.ones_like(input_tensor)
+            capture = target_model.capture(
+                input_ids=input_tensor,
+                attention_mask=attention_mask,
+                loss_mask=attention_mask,
+            )
+            if is_rank0:
+                hidden_states = capture.hidden_states[0].detach().cpu().to(torch.bfloat16).contiguous()
+                payload = {
+                    "doc_idx": cal_idx,
+                    "input_ids": torch.tensor(token_ids, dtype=torch.long),
+                    "hidden_states": hidden_states,
+                }
+                tmp_file = cal_file.with_suffix(".ckpt.tmp")
+                torch.save(payload, tmp_file)
+                os.replace(tmp_file, cal_file)
+                if step % 100 == 0 or step == len(pending_cal):
+                    print(f"[SGLang HS CAL] {step}/{len(pending_cal)} ({time.time() - start_time:.1f}s)", flush=True)
 
-        for k, (idx, grp_dir, out_file, full_ids, loss_mask) in enumerate(todo_traj):
-            inp = torch.tensor([full_ids], dtype=torch.long, device="cuda")
-            att = torch.ones_like(inp)
-            cap = target_model.capture(input_ids=inp, attention_mask=att, loss_mask=loss_mask.unsqueeze(0).cuda())
-            if rank0:
-                grp_dir.mkdir(parents=True, exist_ok=True)
-                hs = cap.hidden_states[0].detach().cpu().to(torch.bfloat16).contiguous()
+        for step, (_idx, group_dir, out_file, full_ids, loss_mask) in enumerate(pending_traj, start=1):
+            input_tensor = torch.tensor([full_ids], dtype=torch.long, device="cuda")
+            attention_mask = torch.ones_like(input_tensor)
+            capture = target_model.capture(
+                input_ids=input_tensor,
+                attention_mask=attention_mask,
+                loss_mask=loss_mask.unsqueeze(0).cuda(),
+            )
+            if is_rank0:
+                group_dir.mkdir(parents=True, exist_ok=True)
+                hidden_states = capture.hidden_states[0].detach().cpu().to(torch.bfloat16).contiguous()
                 payload = {
                     "input_ids": torch.tensor(full_ids, dtype=torch.long),
                     "loss_mask": loss_mask,
-                    "hidden_states": hs,
+                    "hidden_states": hidden_states,
                 }
-                tmp = out_file.with_suffix(".ckpt.tmp")
-                torch.save(payload, tmp)
-                os.replace(tmp, out_file)
-                if (k + 1) % 100 == 0 or (k + 1) == len(todo_traj):
-                    print(f"[SGLang HS TRAJ] {k + 1}/{len(todo_traj)} ({time.time() - t0:.1f}s)", flush=True)
+                tmp_file = out_file.with_suffix(".ckpt.tmp")
+                torch.save(payload, tmp_file)
+                os.replace(tmp_file, out_file)
+                if step % 100 == 0 or step == len(pending_traj):
+                    print(f"[SGLang HS TRAJ] {step}/{len(pending_traj)} ({time.time() - start_time:.1f}s)", flush=True)
     finally:
         destroy_distributed()
 
-    if rank0:
-        print(f"[SGLang HS] DONE in {(time.time() - t0) / 60:.1f} min", flush=True)
+    if is_rank0:
+        print(f"[SGLang HS] DONE in {(time.time() - start_time) / 60:.1f} min", flush=True)
 
 
 if __name__ == "__main__":
