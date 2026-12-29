@@ -30,6 +30,9 @@ if [[ -n "$SPECFORGE_DIR" && -d "$SPECFORGE_DIR/specforge" ]]; then
     echo "        See README.md 'Installation' for the tested SpecForge version." >&2
     exit 1
   fi
+  if ! grep -rq "dpace" "$SPECFORGE_DIR/specforge" 2>/dev/null; then
+    echo "[Note] Native 'dpace' loss not detected in $SPECFORGE_DIR/specforge; pass LOSS_TYPE=dflash when running scripts/run_dflash.sh (or upgrade SpecForge)."
+  fi
   patch -p1 -d "$SPECFORGE_DIR" --batch --forward $DRY_RUN < "$REPO_DIR/patches/specforge_sharedraft.patch"
 else
   echo "[Warn] SpecForge not found. Pass --specforge-dir /path/to/SpecForge to patch SpecForge."

@@ -5,12 +5,6 @@
 <p><strong>Adapting a Shared Drafting Core to Heterogeneous Target LLMs via Linear Interfaces</strong></p>
 
 <p>
-  Zhixiu Hua<sup>*</sup>, &nbsp;Bohan Sun<sup>*†</sup>, &nbsp;Yuhao Shen, &nbsp;Zunhai Su, &nbsp;Zhijin Chen
-  <br>
-  <sub><sup>*</sup> Equal contribution &nbsp;·&nbsp; <sup>†</sup> Corresponding author</sub>
-</p>
-
-<p>
   <a href="https://lazycat1119.github.io/posts/sharedraft/"><img src="https://img.shields.io/badge/Blog-中文-D4653F?style=flat-square&logo=readthedocs&logoColor=white" alt="Blog ZH"></a>
   <a href="https://lazycat1119.github.io/posts/sharedraft/en/"><img src="https://img.shields.io/badge/Blog-English-2A6F82?style=flat-square&logo=readthedocs&logoColor=white" alt="Blog EN"></a>
   <a href="#citation"><img src="https://img.shields.io/badge/arXiv-Coming%20Soon-7A7A7A?style=flat-square&logo=arxiv&logoColor=white" alt="arXiv"></a>

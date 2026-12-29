@@ -309,7 +309,6 @@ def build_dflash_yaml(
         "num_anchors": int(num_anchors),
         "loss_type": loss_type,
         "loss_decay_gamma": float(gamma),
-        "dpace_alpha": float(dpace_alpha),
         "objective_chunk_blocks": 32,
         "save_interval": max(100, int(max_steps) // 2),
         "max_checkpoints": 2,
@@ -317,6 +316,8 @@ def build_dflash_yaml(
         "dist_timeout": 30,
         "seed": int(seed),
     }
+    if loss_type == "dpace":
+        train_cfg["dpace_alpha"] = float(dpace_alpha)
 
     return {
         "model": model_cfg,
