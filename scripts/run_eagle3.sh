@@ -1,19 +1,33 @@
 #!/usr/bin/env bash
 # End-to-end ShareDraft training pipeline for EAGLE-3 (`midlayer.*` reuse).
 # Resumable across alignment and hidden-state extraction stages.
+#
+# Quickest usage with a preset from configs/presets.yaml:
+#   PRESET=qwen3_8b CAL_PROMPTS=./work/prompts/cal_512.jsonl \
+#   TRAIN_DATA=./work/data/qwen3_8b_2k.jsonl bash scripts/run_eagle3.sh
 set -euo pipefail
 
-: "${TAG:?Set TAG (e.g. e3_llama8b_to_70b)}"
-: "${SRC_MODEL:?Set SRC_MODEL path}"
-: "${SRC_DRAFT:?Set SRC_DRAFT path}"
-: "${TARGET_MODEL:?Set TARGET_MODEL path}"
+if [[ -n "${PRESET:-}" ]]; then
+  eval "$(python3 -m sharedraft.presets --family eagle3 --preset "$PRESET" --shell)"
+fi
+
+: "${TAG:?Set TAG or PRESET (e.g. PRESET=qwen3_8b)}"
+: "${SRC_MODEL:?Set SRC_MODEL path or HF repo ID}"
+: "${SRC_DRAFT:?Set SRC_DRAFT path or HF repo ID}"
+: "${TARGET_MODEL:?Set TARGET_MODEL path or HF repo ID}"
 : "${CAL_PROMPTS:?Set CAL_PROMPTS JSONL path}"
 : "${TRAIN_DATA:?Set TRAIN_DATA JSONL path}"
 : "${CHAT_TEMPLATE:?Set CHAT_TEMPLATE (e.g. qwen3, llama3)}"
 
 WORK_DIR="${WORK_DIR:-./work}"
 GPUS="${GPUS:-0,1}"
-NPROC="${NPROC:-2}"
+IFS=',' read -ra GPU_ARR <<< "$GPUS"
+NPROC="${NPROC:-${#GPU_ARR[@]}}"
+if [[ "$NPROC" -gt "${#GPU_ARR[@]}" ]]; then
+  echo "[Error] NPROC=$NPROC exceeds GPU count (${#GPU_ARR[@]}) in GPUS=$GPUS" >&2
+  exit 1
+fi
+
 STEPS="${STEPS:-600}"
 LR="${LR:-6e-4}"
 MICRO_BS="${MICRO_BS:-2}"
@@ -43,6 +57,10 @@ if [[ "$FORCE_ALIGN" == "1" || ! -f "$INIT_DIR/model.safetensors" || ! -f "$TRAI
     --master-port "$MASTER_PORT" "${EXTRA[@]}"
 else
   echo "=== [1/4] Reusing existing alignment: $INIT_DIR ==="
+  python3 -m sharedraft.presets \
+    --sync-yaml "$TRAIN_YAML" \
+    --max-steps "$STEPS" --lr "$LR" --nproc "$NPROC" \
+    --micro-bs "$MICRO_BS" --eff-bs "$EFF_BS" --master-port "$MASTER_PORT"
 fi
 
 echo "=== [2/4] Extracting Offline Target Hidden States (EAGLE-3) ==="
@@ -51,7 +69,6 @@ if [[ "$DEVICE_MAP_AUTO" == "1" || "$NPROC" == "1" ]]; then
     --family eagle3 --model-path "$TARGET_MODEL" --data-path "$TRAIN_DATA" \
     --output-path "$HS_DIR" --max-length 4096 --trust-remote-code "${EXTRA[@]}"
 else
-  IFS=',' read -ra GPU_ARR <<< "$GPUS"
   PIDS=()
   for ((r=0; r<NPROC; r++)); do
     CUDA_VISIBLE_DEVICES="${GPU_ARR[$r]}" python3 -m sharedraft.extract_hidden_states \

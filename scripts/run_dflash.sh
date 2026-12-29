@@ -1,26 +1,34 @@
 #!/usr/bin/env bash
 # End-to-end ShareDraft training pipeline for DFlash (resumable & fault-tolerant):
 #   1) Closed-form GLS 3-end alignment + ||fc||_F rescaling
-#   2) Offline target hidden-state extraction (atomic .ckpt resume)
+#   2) Offline target hidden-state extraction (atomic per-rank .ckpt resume)
 #   3) Interface-only training (with optional LoRA, gradual unfreezing, or diff-LR)
 #   4) Export to SGLang-ready HF checkpoint + bit-exact core verification
 #
-# Required env vars:
+# Quickest usage with a preset from configs/presets.yaml:
+#   PRESET=qwen3_5_27b CAL_PROMPTS=./work/prompts/cal_512.jsonl \
+#   TRAIN_DATA=./work/data/qwen35_27b_2k.jsonl bash scripts/run_dflash.sh
+#
+# Required env vars (auto-filled when PRESET is set):
 #   TAG, SRC_MODEL, SRC_DRAFT, SRC_LAYERS, TARGET_MODEL, TARGET_LAYERS,
 #   CAL_PROMPTS, TRAIN_DATA, CHAT_TEMPLATE
 # Optional env vars:
-#   WORK_DIR (./work), GPUS (0,1), NPROC (2), STEPS (600), BLOCK_SIZE (16),
-#   LR (6e-4), MICRO_BS (2), EFF_BS (32), LOSS_TYPE (dpace), DPACE_ALPHA (0.5),
-#   LORA_RANK (0), UNFREEZE_LAYERS (0), BODY_LR_SCALE (""),
-#   DEVICE_MAP_AUTO (0), TARGET_CAL_HS_DIR (""), SKIP_EXTRACT (0),
-#   FORCE_ALIGN (0), MASTER_PORT (29891)
+#   PRESET (""), WORK_DIR (./work), GPUS (0,1), NPROC (auto from GPUS),
+#   STEPS (600), BLOCK_SIZE (16), LR (6e-4), MICRO_BS (2), EFF_BS (32),
+#   LOSS_TYPE (dpace), DPACE_ALPHA (0.5), LORA_RANK (0), UNFREEZE_LAYERS (0),
+#   BODY_LR_SCALE (""), DEVICE_MAP_AUTO (0), TARGET_CAL_HS_DIR (""),
+#   SKIP_EXTRACT (0), FORCE_ALIGN (0), MASTER_PORT (29891)
 set -euo pipefail
 
-: "${TAG:?Set TAG (e.g. qwen35_4b_to_27b)}"
-: "${SRC_MODEL:?Set SRC_MODEL path}"
-: "${SRC_DRAFT:?Set SRC_DRAFT path}"
+if [[ -n "${PRESET:-}" ]]; then
+  eval "$(python3 -m sharedraft.presets --family dflash --preset "$PRESET" --shell)"
+fi
+
+: "${TAG:?Set TAG or PRESET (e.g. PRESET=qwen3_5_27b)}"
+: "${SRC_MODEL:?Set SRC_MODEL path or HF repo ID}"
+: "${SRC_DRAFT:?Set SRC_DRAFT path or HF repo ID}"
 : "${SRC_LAYERS:?Set SRC_LAYERS (e.g. 1,5,9,13,17,21,25,29)}"
-: "${TARGET_MODEL:?Set TARGET_MODEL path}"
+: "${TARGET_MODEL:?Set TARGET_MODEL path or HF repo ID}"
 : "${TARGET_LAYERS:?Set TARGET_LAYERS (e.g. 1,10,19,28,37,46,55,62)}"
 : "${CAL_PROMPTS:?Set CAL_PROMPTS JSONL path}"
 : "${TRAIN_DATA:?Set TRAIN_DATA JSONL path}"
@@ -28,7 +36,13 @@ set -euo pipefail
 
 WORK_DIR="${WORK_DIR:-./work}"
 GPUS="${GPUS:-0,1}"
-NPROC="${NPROC:-2}"
+IFS=',' read -ra GPU_ARR <<< "$GPUS"
+NPROC="${NPROC:-${#GPU_ARR[@]}}"
+if [[ "$NPROC" -gt "${#GPU_ARR[@]}" ]]; then
+  echo "[Error] NPROC=$NPROC exceeds GPU count (${#GPU_ARR[@]}) in GPUS=$GPUS" >&2
+  exit 1
+fi
+
 STEPS="${STEPS:-600}"
 BLOCK_SIZE="${BLOCK_SIZE:-16}"
 LR="${LR:-6e-4}"
@@ -49,6 +63,7 @@ export CUDA_VISIBLE_DEVICES="$GPUS"
 HS_DIR="$WORK_DIR/hidden_states/$TAG"
 INIT_DIR="$WORK_DIR/init_${TAG}_cf"
 TRAIN_YAML="$WORK_DIR/configs/${TAG}_sharedraft.yaml"
+DRAFT_CFG="$WORK_DIR/configs/dflash_${TAG}_io.json"
 EXPORT_DIR="$WORK_DIR/exports/${TAG}_sharedraft"
 mkdir -p "$HS_DIR" "$EXPORT_DIR"
 
@@ -87,6 +102,11 @@ if [[ "$FORCE_ALIGN" == "1" || ! -f "$INIT_DIR/model.safetensors" || ! -f "$TRAI
     "${ALIGN_EXTRA[@]}"
 else
   echo "=== [1/4] Reusing existing GLS init: $INIT_DIR (set FORCE_ALIGN=1 to recompute) ==="
+  python3 -m sharedraft.presets \
+    --sync-yaml "$TRAIN_YAML" \
+    --max-steps "$STEPS" --lr "$LR" --nproc "$NPROC" \
+    --micro-bs "$MICRO_BS" --eff-bs "$EFF_BS" \
+    --master-port "$MASTER_PORT" --loss-type "$LOSS_TYPE" --dpace-alpha "$DPACE_ALPHA"
 fi
 
 if [[ "$SKIP_EXTRACT" == "1" ]]; then
@@ -99,7 +119,6 @@ else
       --output-path "$HS_DIR" --target-layer-ids "$TARGET_LAYERS" \
       --max-length 4096 --trust-remote-code "${EXTRACT_EXTRA[@]}"
   else
-    IFS=',' read -ra GPU_ARR <<< "$GPUS"
     PIDS=()
     for ((r=0; r<NPROC; r++)); do
       CUDA_VISIBLE_DEVICES="${GPU_ARR[$r]}" python3 -m sharedraft.extract_hidden_states \
@@ -127,6 +146,8 @@ if [[ "$LORA_RANK" -gt 0 ]]; then
   export SPECFORGE_DRAFTER_LORA_RANK="$LORA_RANK"
   export SPECFORGE_DRAFTER_LORA_ALPHA="$((LORA_RANK * 2))"
   export SPECFORGE_LORA_IO_PREFIXES="fc.,hidden_norm.,emb_proj.,out_proj."
+elif [[ -n "$BODY_LR_SCALE" && "$UNFREEZE_LAYERS" -eq 0 ]]; then
+  unset SPECFORGE_DRAFTER_LORA_RANK SPECFORGE_DRAFTER_LORA_ALPHA SPECFORGE_LORA_IO_PREFIXES SPECFORGE_TRAINABLE_PREFIXES || true
 else
   unset SPECFORGE_DRAFTER_LORA_RANK SPECFORGE_DRAFTER_LORA_ALPHA SPECFORGE_LORA_IO_PREFIXES || true
   PREFS="fc.,hidden_norm.,emb_proj.,out_proj."
@@ -140,7 +161,7 @@ env -u RANK -u WORLD_SIZE -u LOCAL_RANK -u MASTER_ADDR -u MASTER_PORT \
   specforge train -c "$TRAIN_YAML"
 
 echo "=== [4/4] Exporting SGLang Checkpoint ==="
-TGT_HIDDEN="$(python3 -c 'import json, sys; c=json.load(open(sys.argv[1])); print(c.get("text_config", c)["hidden_size"])' "$TARGET_MODEL/config.json")"
+TGT_HIDDEN="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["target_hidden_size"])' "$DRAFT_CFG")"
 VERIFY_ARGS=()
 if [[ "$LORA_RANK" -eq 0 && "$UNFREEZE_LAYERS" -eq 0 && -z "$BODY_LR_SCALE" ]]; then
   VERIFY_ARGS=(--verify-core-src "$SRC_DRAFT")
@@ -149,7 +170,7 @@ fi
 python3 -m sharedraft.export_checkpoint \
   --family dflash \
   --checkpoint "$WORK_DIR/runs/${TAG}_sharedraft/${TAG}_sharedraft-step${STEPS}" \
-  --draft-config "$WORK_DIR/configs/dflash_${TAG}_io.json" \
+  --draft-config "$DRAFT_CFG" \
   --output-dir "$EXPORT_DIR" \
   --lora-rank "$LORA_RANK" \
   --lora-alpha "$((LORA_RANK * 2))" \

@@ -1,20 +1,36 @@
 #!/usr/bin/env bash
 # End-to-end ShareDraft training pipeline for DSpark (`layers.*` reuse).
 # Resumable across alignment and hidden-state extraction stages.
+#
+# Quickest usage with a preset from configs/presets.yaml:
+#   PRESET=qwen3_5_27b CAL_PROMPTS=./work/prompts/cal_512.jsonl \
+#   TRAIN_DATA=./work/data/qwen35_27b_2k.jsonl bash scripts/run_dspark.sh
 set -euo pipefail
 
-: "${TAG:?Set TAG (e.g. dspark_to_qwen35_27b)}"
-: "${SRC_DRAFT:?Set SRC_DRAFT path}"
-: "${PROXY_SRC_MODEL:?Set PROXY_SRC_MODEL path}"
-: "${TARGET_MODEL:?Set TARGET_MODEL path}"
+if [[ -n "${PRESET:-}" ]]; then
+  eval "$(python3 -m sharedraft.presets --family dspark --preset "$PRESET" --shell)"
+fi
+
+: "${TAG:?Set TAG or PRESET (e.g. PRESET=qwen3_5_27b)}"
+: "${SRC_DRAFT:?Set SRC_DRAFT path or HF repo ID}"
+: "${PROXY_SRC_MODEL:?Set PROXY_SRC_MODEL path or HF repo ID}"
+: "${TARGET_MODEL:?Set TARGET_MODEL path or HF repo ID}"
 : "${TARGET_LAYERS:?Set TARGET_LAYERS (e.g. 5,19,33,47,61)}"
 : "${CAL_PROMPTS:?Set CAL_PROMPTS JSONL path}"
 : "${TRAIN_DATA:?Set TRAIN_DATA JSONL path}"
 
 WORK_DIR="${WORK_DIR:-./work}"
 GPUS="${GPUS:-0,1}"
-NPROC="${NPROC:-2}"
+IFS=',' read -ra GPU_ARR <<< "$GPUS"
+NPROC="${NPROC:-${#GPU_ARR[@]}}"
+if [[ "$NPROC" -gt "${#GPU_ARR[@]}" ]]; then
+  echo "[Error] NPROC=$NPROC exceeds GPU count (${#GPU_ARR[@]}) in GPUS=$GPUS" >&2
+  exit 1
+fi
+
 STEPS="${STEPS:-600}"
+BLOCK_SIZE="${BLOCK_SIZE:-7}"
+SRC_LAYERS="${SRC_LAYERS:-5,19,33,47,61}"
 LR="${LR:-6e-4}"
 MICRO_BS="${MICRO_BS:-2}"
 EFF_BS="${EFF_BS:-32}"
@@ -37,7 +53,8 @@ if [[ "$FORCE_ALIGN" == "1" || ! -f "$INIT_DIR/model.safetensors" || ! -f "$TRAI
   echo "=== [1/4] Closed-Form Alignment (DSpark: $TAG) ==="
   python3 -m sharedraft.align_dspark \
     --tag "$TAG" --src-draft "$SRC_DRAFT" --proxy-src-model "$PROXY_SRC_MODEL" \
-    --target-model "$TARGET_MODEL" --target-layers "$TARGET_LAYERS" \
+    --src-layers "$SRC_LAYERS" --target-model "$TARGET_MODEL" \
+    --target-layers "$TARGET_LAYERS" --block-size "$BLOCK_SIZE" \
     --cal-prompts "$CAL_PROMPTS" --hidden-states-dir "$HS_DIR" \
     --work-dir "$WORK_DIR" --chat-template "$CHAT_TEMPLATE" \
     --max-steps "$STEPS" --lr "$LR" --nproc "$NPROC" \
@@ -45,6 +62,10 @@ if [[ "$FORCE_ALIGN" == "1" || ! -f "$INIT_DIR/model.safetensors" || ! -f "$TRAI
     --master-port "$MASTER_PORT" "${EXTRA[@]}"
 else
   echo "=== [1/4] Reusing existing alignment: $INIT_DIR ==="
+  python3 -m sharedraft.presets \
+    --sync-yaml "$TRAIN_YAML" \
+    --max-steps "$STEPS" --lr "$LR" --nproc "$NPROC" \
+    --micro-bs "$MICRO_BS" --eff-bs "$EFF_BS" --master-port "$MASTER_PORT"
 fi
 
 echo "=== [2/4] Extracting Offline Target Hidden States (DSpark) ==="
@@ -54,7 +75,6 @@ if [[ "$DEVICE_MAP_AUTO" == "1" || "$NPROC" == "1" ]]; then
     --output-path "$HS_DIR" --target-layer-ids "$TARGET_LAYERS" \
     --max-length 4096 --trust-remote-code "${EXTRA[@]}"
 else
-  IFS=',' read -ra GPU_ARR <<< "$GPUS"
   PIDS=()
   for ((r=0; r<NPROC; r++)); do
     CUDA_VISIBLE_DEVICES="${GPU_ARR[$r]}" python3 -m sharedraft.extract_hidden_states \

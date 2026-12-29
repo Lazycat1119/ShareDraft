@@ -13,7 +13,7 @@ from pathlib import Path
 import torch
 from safetensors.torch import save_file
 
-from sharedraft.utils import load_weights_any
+from sharedraft.utils import load_weights_any, resolve_model_dir
 
 
 def merge_lora_state_dict(raw_sd: dict, lora_rank: int, lora_alpha: float) -> tuple[dict, int]:
@@ -91,7 +91,7 @@ def main():
             core_prefixes = ("midlayer.",)
         else:
             core_prefixes = ("layers.", "norm.")
-        verify_core_unchanged(Path(args.verify_core_src), exported, core_prefixes)
+        verify_core_unchanged(resolve_model_dir(args.verify_core_src), exported, core_prefixes)
 
     save_file(exported, str(out_dir / "model.safetensors"))
 

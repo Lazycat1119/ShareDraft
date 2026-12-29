@@ -4,18 +4,21 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 from pathlib import Path
 
 import torch
 import yaml
-from safetensors.torch import load_file, save_file
+from safetensors.torch import save_file
 
 from sharedraft.utils import (
     collect_layer_hidden_states,
     fit_ridge_doc_cv,
     inspect_model_meta,
     load_embed_and_head,
+    load_weights_any,
+    resolve_model_dir,
 )
 
 
@@ -66,12 +69,12 @@ def main():
     config_dir.mkdir(parents=True, exist_ok=True)
     init_dir.mkdir(parents=True, exist_ok=True)
 
-    src_draft_dir = Path(args.src_draft)
-    proxy_model_dir = Path(args.proxy_src_model)
-    target_model_dir = Path(args.target_model)
+    src_draft_dir = resolve_model_dir(args.src_draft)
+    proxy_model_dir = resolve_model_dir(args.proxy_src_model)
+    target_model_dir = resolve_model_dir(args.target_model)
 
     src_cfg = json.loads((src_draft_dir / "config.json").read_text(encoding="utf-8"))
-    src_state_dict = load_file(str(src_draft_dir / "model.safetensors"))
+    src_state_dict = load_weights_any(src_draft_dir)
     proxy_meta = inspect_model_meta(proxy_model_dir)
     tgt_meta = inspect_model_meta(target_model_dir)
 
@@ -126,7 +129,7 @@ def main():
         if fc_norm > 1e-8:
             fc_weight = fc_weight * (float(fc_src.norm().item()) / fc_norm)
 
-    io_cfg = json.loads(json.dumps(src_cfg))
+    io_cfg = copy.deepcopy(src_cfg)
     io_cfg.update({
         "architectures": ["DSparkDraftModel"],
         "block_size": args.block_size,

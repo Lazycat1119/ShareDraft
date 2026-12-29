@@ -17,6 +17,7 @@ from sharedraft.utils import (
     inspect_model_meta,
     load_embed_and_head,
     load_weights_any,
+    resolve_model_dir,
 )
 
 
@@ -63,9 +64,9 @@ def main():
     config_dir.mkdir(parents=True, exist_ok=True)
     init_dir.mkdir(parents=True, exist_ok=True)
 
-    src_model_dir = Path(args.src_model)
-    src_draft_dir = Path(args.src_draft)
-    target_model_dir = Path(args.target_model)
+    src_model_dir = resolve_model_dir(args.src_model)
+    src_draft_dir = resolve_model_dir(args.src_draft)
+    target_model_dir = resolve_model_dir(args.target_model)
 
     src_meta = inspect_model_meta(src_model_dir)
     tgt_meta = inspect_model_meta(target_model_dir)

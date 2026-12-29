@@ -22,7 +22,7 @@ from pathlib import Path
 import torch
 import yaml
 from safetensors import safe_open
-from safetensors.torch import load_file, save_file
+from safetensors.torch import save_file
 from transformers import AutoTokenizer
 
 from sharedraft.utils import (
@@ -34,15 +34,17 @@ from sharedraft.utils import (
     linear_cka,
     load_embed_and_head,
     load_hf_model,
+    load_weights_any,
     register_layer_hooks,
+    resolve_model_dir,
 )
 
 
-def match_vocab_pairs(tok_src, tok_tgt, src_v: int, tgt_v: int):
-    vocab_src = tok_src.get_vocab()
-    vocab_tgt = tok_tgt.get_vocab()
-    special_src = set(getattr(tok_src, "all_special_ids", []) or [])
-    special_tgt = set(getattr(tok_tgt, "all_special_ids", []) or [])
+def match_vocab_pairs(src_tokenizer, tgt_tokenizer, src_vocab_size: int, tgt_vocab_size: int):
+    vocab_src = src_tokenizer.get_vocab()
+    vocab_tgt = tgt_tokenizer.get_vocab()
+    special_src = set(getattr(src_tokenizer, "all_special_ids", []) or [])
+    special_tgt = set(getattr(tgt_tokenizer, "all_special_ids", []) or [])
 
     pairs = []
     used_tgt, used_src = set(), set()
@@ -57,7 +59,7 @@ def match_vocab_pairs(tok_src, tok_tgt, src_v: int, tgt_v: int):
                 used_tgt.add(tgt_id)
                 used_src.add(src_id)
 
-    if src_v != tgt_v or len(pairs) < min(len(vocab_src), len(vocab_tgt)) * 0.8:
+    if src_vocab_size != tgt_vocab_size or len(pairs) < min(len(vocab_src), len(vocab_tgt)) * 0.8:
         norm_src: dict[str, list[int]] = {}
         norm_tgt: dict[str, list[int]] = {}
         for token, token_id in vocab_src.items():
@@ -81,19 +83,25 @@ def match_vocab_pairs(tok_src, tok_tgt, src_v: int, tgt_v: int):
     return pairs, ids_tgt, ids_src
 
 
-def resolve_mask_token_id(src_v: int, tgt_v: int, src_mask_tid: int, tgt_raw_cfg: dict, tok_tgt) -> int:
-    eos_raw = tgt_raw_cfg.get("eos_token_id", getattr(tok_tgt, "eos_token_id", None))
+def resolve_mask_token_id(
+    src_vocab_size: int,
+    tgt_vocab_size: int,
+    src_mask_tid: int,
+    tgt_raw_cfg: dict,
+    tgt_tokenizer,
+) -> int:
+    eos_raw = tgt_raw_cfg.get("eos_token_id", getattr(tgt_tokenizer, "eos_token_id", None))
     eos_ids = set(eos_raw) if isinstance(eos_raw, list) else ({int(eos_raw)} if eos_raw is not None else set())
-    if getattr(tok_tgt, "eos_token_id", None) is not None:
-        eos_ids.add(int(tok_tgt.eos_token_id))
-    if src_v == tgt_v and 0 <= src_mask_tid < tgt_v and src_mask_tid not in eos_ids:
+    if getattr(tgt_tokenizer, "eos_token_id", None) is not None:
+        eos_ids.add(int(tgt_tokenizer.eos_token_id))
+    if src_vocab_size == tgt_vocab_size and 0 <= src_mask_tid < tgt_vocab_size and src_mask_tid not in eos_ids:
         return src_mask_tid
-    if tgt_v == 248320:
+    if tgt_vocab_size == 248320:
         return 248077
-    candidate = getattr(tok_tgt, "mask_token_id", None)
-    if candidate is not None and 0 <= int(candidate) < tgt_v and int(candidate) not in eos_ids:
+    candidate = getattr(tgt_tokenizer, "mask_token_id", None)
+    if candidate is not None and 0 <= int(candidate) < tgt_vocab_size and int(candidate) not in eos_ids:
         return int(candidate)
-    return next(tid for tid in range(tgt_v - 1, -1, -1) if tid not in eos_ids)
+    return next(tid for tid in range(tgt_vocab_size - 1, -1, -1) if tid not in eos_ids)
 
 
 def main():
@@ -137,9 +145,9 @@ def main():
     config_dir.mkdir(parents=True, exist_ok=True)
     init_dir.mkdir(parents=True, exist_ok=True)
 
-    src_model_dir = Path(args.src_model)
-    src_draft_dir = Path(args.src_draft)
-    target_model_dir = Path(args.target_model)
+    src_model_dir = resolve_model_dir(args.src_model)
+    src_draft_dir = resolve_model_dir(args.src_draft)
+    target_model_dir = resolve_model_dir(args.target_model)
     gamma = args.gamma if args.gamma is not None else default_gamma(args.block_size)
 
     src_meta = inspect_model_meta(src_model_dir)
@@ -152,11 +160,12 @@ def main():
     tgt_raw_cfg = json.loads((target_model_dir / "config.json").read_text(encoding="utf-8"))
     src_draft_cfg = json.loads((src_draft_dir / "config.json").read_text(encoding="utf-8"))
 
-    src_mask_raw = (
-        (src_draft_cfg.get("dflash_config") or {}).get("mask_token_id")
-        or src_draft_cfg.get("mask_token_id")
-        or getattr(src_tokenizer, "mask_token_id", None)
+    mask_candidates = (
+        (src_draft_cfg.get("dflash_config") or {}).get("mask_token_id"),
+        src_draft_cfg.get("mask_token_id"),
+        getattr(src_tokenizer, "mask_token_id", None),
     )
+    src_mask_raw = next((cand for cand in mask_candidates if cand is not None), None)
     src_mask_tid = int(src_mask_raw) if src_mask_raw is not None else -1
     mask_tid = resolve_mask_token_id(
         src_meta.vocab_size, tgt_meta.vocab_size, src_mask_tid, tgt_raw_cfg, tgt_tokenizer
@@ -352,7 +361,7 @@ def main():
         tgt_hidden_cat, doc_ids = _extract_aligned_hidden(target_model_dir, tgt_layers, is_target=True)
         src_hidden_cat, _ = _extract_aligned_hidden(src_model_dir, src_layers, is_target=False)
 
-    src_state_dict = load_file(str(src_draft_dir / "model.safetensors"))
+    src_state_dict = load_weights_any(src_draft_dir)
     fc_src_weight = src_state_dict["fc.weight"].float()
     fc_src_norm = float(fc_src_weight.norm().item())
     src_context = (src_hidden_cat.float() @ fc_src_weight.T).contiguous()

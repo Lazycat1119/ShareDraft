@@ -38,6 +38,11 @@ def main():
 
     out_root = Path(args.output_path)
     out_root.mkdir(parents=True, exist_ok=True)
+    for stale_tmp in out_root.rglob(f"*.ckpt.r{args.rank}.tmp"):
+        stale_tmp.unlink(missing_ok=True)
+    if args.rank == 0:
+        for stale_tmp in out_root.rglob("*.ckpt.tmp"):
+            stale_tmp.unlink(missing_ok=True)
 
     rows, seen_ids = [], set()
     with Path(args.data_path).open(encoding="utf-8") as handle:
@@ -104,10 +109,6 @@ def main():
         pending.append((global_idx, group_dir, out_file, full_ids, loss_mask))
     pending.sort(key=lambda item: len(item[3]))
 
-    if args.rank == 0:
-        for tmp_file in out_root.rglob("*.ckpt.tmp"):
-            tmp_file.unlink(missing_ok=True)
-
     try:
         with torch.no_grad():
             for _global_idx, group_dir, out_file, full_ids, loss_mask in pending:
@@ -139,7 +140,7 @@ def main():
                         "target_last_hidden_states": outputs.last_hidden_state[0].detach().cpu().to(torch.bfloat16),
                     }
                 del outputs
-                tmp_file = out_file.with_suffix(".ckpt.tmp")
+                tmp_file = out_file.with_suffix(f".ckpt.r{args.rank}.tmp")
                 torch.save(payload, tmp_file)
                 os.replace(tmp_file, out_file)
                 saved += 1

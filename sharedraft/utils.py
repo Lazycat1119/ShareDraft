@@ -11,10 +11,19 @@ from typing import Callable, Dict, NamedTuple, Optional, Sequence, Tuple
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file
-from transformers import AutoTokenizer
 
 RIDGE_LAMBDAS = (1e-2, 1e-1, 1.0, 10.0, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7)
 LAMBDAS = RIDGE_LAMBDAS
+
+
+def resolve_model_dir(model_path: str | Path) -> Path:
+    """Return a local model directory, downloading from HuggingFace Hub if given a repo ID."""
+    path = Path(model_path)
+    if path.is_dir():
+        return path
+    from huggingface_hub import snapshot_download
+
+    return Path(snapshot_download(str(model_path)))
 
 
 class ModelMeta(NamedTuple):
@@ -73,6 +82,8 @@ def collect_layer_hidden_states(
     device_map_auto: bool = False,
 ) -> torch.Tensor:
     """Collect subsampled concatenated hidden states from specified transformer layers."""
+    from transformers import AutoTokenizer
+
     tokenizer = AutoTokenizer.from_pretrained(str(model_path), trust_remote_code=True)
     model = load_hf_model(model_path, device_map_auto=device_map_auto)
     backbone = get_backbone(model)
