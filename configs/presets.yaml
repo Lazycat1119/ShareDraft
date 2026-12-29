@@ -1,0 +1,139 @@
+# Canonical source drafters, capture layers, chat templates, and defaults
+# used in ShareDraft experiments. Override any path via CLI arguments.
+
+dflash:
+  qwen3_5_27b:
+    src_base: Qwen/Qwen3.5-4B
+    src_draft: z-lab/Qwen3.5-4B-DFlash
+    src_layers: "1,5,9,13,17,21,25,29"
+    target_model: Qwen/Qwen3.5-27B
+    target_layers: "1,10,19,28,37,46,55,62"
+    chat_template: qwen3.5
+    block_size: 16
+    thinking_mode: mixed_50_50
+
+  qwen3_5_9b:
+    src_base: Qwen/Qwen3.5-4B
+    src_draft: z-lab/Qwen3.5-4B-DFlash
+    src_layers: "1,5,9,13,17,21,25,29"
+    target_model: Qwen/Qwen3.5-9B
+    target_layers: "1,5,9,13,17,21,25,29"
+    chat_template: qwen3.5
+    block_size: 16
+    thinking_mode: mixed_50_50
+
+  qwen3_5_35b_moe:
+    src_base: Qwen/Qwen3.5-4B
+    src_draft: z-lab/Qwen3.5-4B-DFlash
+    src_layers: "1,5,9,13,17,21,25,29"
+    target_model: Qwen/Qwen3.5-35B-A3B
+    target_layers: "1,6,11,16,21,26,31,38"
+    chat_template: qwen3.5
+    block_size: 16
+    thinking_mode: mixed_50_50
+
+  qwen3_5_397b_fp8:
+    src_base: Qwen/Qwen3.5-4B
+    src_draft: z-lab/Qwen3.5-4B-DFlash
+    src_layers: "1,5,9,13,17,21,25,29"
+    target_model: Qwen/Qwen3.5-397B-A17B-FP8
+    target_layers: "1,9,17,25,33,41,49,58"
+    chat_template: qwen3.5
+    block_size: 16
+    thinking_mode: mixed_50_50
+
+  qwen3_5_4b_shrink:
+    src_base: Qwen/Qwen3.5-9B
+    src_draft: modal-labs/Qwen3.5-9B-DFlash
+    src_layers: "1,5,9,13,17,21,25,29"
+    target_model: Qwen/Qwen3.5-4B
+    target_layers: "1,5,9,13,17,21,25,29"
+    chat_template: qwen3.5
+    block_size: 16
+    thinking_mode: mixed_50_50
+
+  qwen3_thinking_2507:
+    src_base: Qwen/Qwen3-4B
+    src_draft: z-lab/Qwen3-4B-DFlash-b16
+    src_layers: "1,9,17,25,33"
+    target_model: Qwen/Qwen3-4B-Thinking-2507
+    target_layers: "1,9,17,25,33"
+    chat_template: qwen3
+    block_size: 16
+    thinking_mode: thinking
+
+  qwen3_instruct_2507:
+    src_base: Qwen/Qwen3-4B
+    src_draft: z-lab/Qwen3-4B-DFlash-b16
+    src_layers: "1,9,17,25,33"
+    target_model: Qwen/Qwen3-4B-Instruct-2507
+    target_layers: "1,9,17,25,33"
+    chat_template: qwen3
+    block_size: 16
+    thinking_mode: none
+
+  llama3_3_70b:
+    src_base: meta-llama/Llama-3.1-8B-Instruct
+    src_draft: z-lab/LLaMA3.1-8B-Instruct-DFlash-UltraChat
+    src_layers: "1,8,15,22,29"
+    target_model: meta-llama/Llama-3.3-70B-Instruct
+    target_layers: "1,19,37,55,73"
+    chat_template: llama3
+    block_size: 10
+    thinking_mode: none
+
+  cross_family_llama8b:
+    src_base: Qwen/Qwen3-4B
+    src_draft: z-lab/Qwen3-4B-DFlash-b16
+    src_layers: "1,9,17,25,33"
+    target_model: meta-llama/Llama-3.1-8B-Instruct
+    target_layers: "1,8,15,22,29"
+    chat_template: llama3
+    block_size: 16
+    thinking_mode: none
+
+  cross_family_glm4_32b:
+    src_base: Qwen/Qwen3-4B
+    src_draft: z-lab/Qwen3-4B-DFlash-b16
+    src_layers: "1,9,17,25,33"
+    target_model: THUDM/GLM-4-32B-0414
+    target_layers: "1,15,29,43,57"
+    chat_template: glm4
+    block_size: 16
+    thinking_mode: none
+
+  cross_family_gemma3_27b:
+    src_base: Qwen/Qwen3-4B
+    src_draft: z-lab/Qwen3-4B-DFlash-b16
+    src_layers: "1,9,17,25,33"
+    target_model: google/gemma-3-27b-it
+    target_layers: "1,15,29,43,57"
+    chat_template: gemma3
+    block_size: 16
+    thinking_mode: none
+
+eagle3:
+  qwen3_8b:
+    src_base: Qwen/Qwen3-4B
+    src_draft: AngelSlim/Qwen3-4B_eagle3
+    target_model: Qwen/Qwen3-8B
+    chat_template: qwen3
+    thinking_mode: mixed_50_50
+
+  llama3_3_70b:
+    src_base: meta-llama/Llama-3.1-8B-Instruct
+    src_draft: lmsys/sglang-EAGLE3-LLaMA3.1-Instruct-8B
+    target_model: meta-llama/Llama-3.3-70B-Instruct
+    chat_template: llama3
+    thinking_mode: none
+
+dspark:
+  qwen3_5_27b:
+    src_draft: RadixArk/Qwen3.8-27B-DSpark
+    proxy_src_base: Qwen/Qwen3.5-27B
+    src_layers: "5,19,33,47,61"
+    target_model: Qwen/Qwen3.5-27B
+    target_layers: "5,19,33,47,61"
+    chat_template: qwen3.5
+    block_size: 7
+    thinking_mode: mixed_50_50

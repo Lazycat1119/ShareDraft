@@ -1,0 +1,9 @@
+torch>=2.5.0
+transformers>=4.51.0
+safetensors>=0.4.5
+datasets>=3.0.0
+aiohttp>=3.10.0
+PyYAML>=6.0.1
+# Training & serving backends (install per official docs, then run scripts/apply_patches.sh):
+# sglang>=0.5.14
+# specforge>=0.2.0
