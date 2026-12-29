@@ -18,6 +18,7 @@
 </p>
 
 <p>
+  <a href="#news">News</a> &nbsp;·&nbsp;
   <a href="#overview">Overview</a> &nbsp;·&nbsp;
   <a href="#installation">Installation</a> &nbsp;·&nbsp;
   <a href="#training-pipeline">Training Pipeline</a> &nbsp;·&nbsp;
@@ -28,6 +29,16 @@
 </p>
 
 </div>
+
+---
+
+## News
+
+- **[2026.12.29]** Released the **ShareDraft** codebase and technical blog ([中文](https://lazycat1119.github.io/posts/sharedraft/) | [English](https://lazycat1119.github.io/posts/sharedraft/en/)).
+- **[Coming Soon]** Technical report on **arXiv** — stay tuned!
+<!--
+- **[2026.12.XX]** Our paper *"ShareDraft: Adapting a Shared Drafting Core to Heterogeneous Target LLMs via Linear Interfaces"* is now live on [arXiv](https://arxiv.org/abs/XXXX.XXXXX).
+-->
 
 ---
 
