@@ -11,20 +11,20 @@ from pathlib import Path
 import torch
 import yaml
 from safetensors.torch import load_file, save_file
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 from sharedraft.utils import (
     fit_ridge_doc_cv,
     get_backbone,
     inspect_model_meta,
     load_embed_and_head,
+    load_hf_model,
 )
 
 
 def collect_ctx(model_path: Path, prompts: list[str], layer_ids: list[int], max_len: int = 512, device_map_auto: bool = False):
     tok = AutoTokenizer.from_pretrained(str(model_path), trust_remote_code=True)
-    load_kw = dict(torch_dtype=torch.bfloat16, trust_remote_code=True, device_map="auto" if device_map_auto else {"": "cuda:0"})
-    model = AutoModelForCausalLM.from_pretrained(str(model_path), **load_kw).eval()
+    model = load_hf_model(model_path, device_map_auto=device_map_auto)
     lm = get_backbone(model)
     in_dev = next(lm.parameters()).device
 
@@ -76,6 +76,7 @@ def main():
     p.add_argument("--micro-bs", type=int, default=2)
     p.add_argument("--eff-bs", type=int, default=32)
     p.add_argument("--lr", type=float, default=6e-4)
+    p.add_argument("--master-port", type=int, default=29893)
     p.add_argument("--device-map-auto", action="store_true")
     args = p.parse_args()
 
@@ -117,7 +118,7 @@ def main():
             for line in Path(args.cal_prompts).open(encoding="utf-8")
             if line.strip()
         ][: args.cal_limit]
-        ctx_s = collect_ctx(proxy_dir, cal_texts, src_layers, device_map_auto=True)
+        ctx_s = collect_ctx(proxy_dir, cal_texts, src_layers, device_map_auto=args.device_map_auto)
         ctx_t = collect_ctx(tgt_dir, cal_texts, tgt_layers, device_map_auto=args.device_map_auto)
         n_min = min(ctx_s.shape[0], ctx_t.shape[0])
         fc_s = src_sd["fc.weight"].float()
@@ -214,7 +215,10 @@ def main():
         "tracking": {"report_to": "none"},
         "run_id": rid,
         "output_dir": str(work / "runs" / rid),
-        "deployment": {"mode": "local_colocated", "trainer": {"nnodes": 1, "nproc_per_node": args.nproc}},
+        "deployment": {
+            "mode": "local_colocated",
+            "trainer": {"nnodes": 1, "nproc_per_node": args.nproc, "master_port": args.master_port},
+        },
     }
     yp = cfg_dir / f"{rid}.yaml"
     yp.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")

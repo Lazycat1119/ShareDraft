@@ -37,10 +37,21 @@ dflash:
     src_draft: z-lab/Qwen3.5-4B-DFlash
     src_layers: "1,5,9,13,17,21,25,29"
     target_model: Qwen/Qwen3.5-397B-A17B-FP8
-    target_layers: "1,9,17,25,33,41,49,58"
+    target_layers: "1,9,17,25,33,41,49,57"
     chat_template: qwen3.5
     block_size: 16
     thinking_mode: mixed_50_50
+
+  qwen3_to_qwen3_5_4b_cross_attn:
+    src_base: Qwen/Qwen3-4B
+    src_draft: z-lab/Qwen3-4B-DFlash-b16
+    src_layers: "1,9,17,25,33"
+    target_model: Qwen/Qwen3.5-4B
+    target_layers: "1,5,9,13,17,21,25,29"
+    chat_template: qwen3.5
+    block_size: 16
+    thinking_mode: mixed_50_50
+    recommended_lora_rank: 64
 
   qwen3_5_4b_shrink:
     src_base: Qwen/Qwen3.5-9B

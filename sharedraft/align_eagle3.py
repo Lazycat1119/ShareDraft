@@ -11,21 +11,21 @@ from pathlib import Path
 import torch
 import yaml
 from safetensors.torch import save_file
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 from sharedraft.utils import (
     fit_ridge_doc_cv,
     get_backbone,
     inspect_model_meta,
     load_embed_and_head,
+    load_hf_model,
     load_weights_any,
 )
 
 
 def collect_eagle3_aux(model_path: Path, prompts: list[str], layer_ids: list[int], max_len: int = 512, device_map_auto: bool = False):
     tok = AutoTokenizer.from_pretrained(str(model_path), trust_remote_code=True)
-    load_kw = dict(torch_dtype=torch.bfloat16, trust_remote_code=True, device_map="auto" if device_map_auto else {"": "cuda:0"})
-    model = AutoModelForCausalLM.from_pretrained(str(model_path), **load_kw).eval()
+    model = load_hf_model(model_path, device_map_auto=device_map_auto)
     lm = get_backbone(model)
     in_dev = next(lm.parameters()).device
 
@@ -73,6 +73,7 @@ def main():
     p.add_argument("--micro-bs", type=int, default=2)
     p.add_argument("--eff-bs", type=int, default=32)
     p.add_argument("--lr", type=float, default=6e-4)
+    p.add_argument("--master-port", type=int, default=29892)
     p.add_argument("--device-map-auto", action="store_true")
     args = p.parse_args()
 
@@ -95,7 +96,9 @@ def main():
     tgt_layers = [1, L_t // 2 - 1, L_t - 4]
 
     vocab_map_path = cfg_dir / f"vocab_map_{args.tag}.pt"
-    torch.save({"d2t": src_sd["d2t"].clone(), "t2d": src_sd["t2d"].clone()}, str(vocab_map_path))
+    has_vocab_map = "d2t" in src_sd and "t2d" in src_sd
+    if has_vocab_map:
+        torch.save({"d2t": src_sd["d2t"].clone(), "t2d": src_sd["t2d"].clone()}, str(vocab_map_path))
 
     cal_texts = []
     for line in Path(args.cal_prompts).open(encoding="utf-8"):
@@ -156,18 +159,21 @@ def main():
 
     accum = max(1, args.eff_bs // max(1, args.micro_bs * args.nproc))
     rid = f"{args.tag}_sharedraft"
+    model_cfg = {
+        "target_model_path": str(tgt_dir),
+        "draft_model_config": str(cf_cfg_path),
+        "draft_checkpoint_path": str(init_cf),
+        "target_backend": "sglang",
+        "embedding_key": tgt_ek,
+        "lm_head_key": tgt_hk,
+        "torch_dtype": "bfloat16",
+        "load_target_embedding": bool(d_t == d_s),
+    }
+    if has_vocab_map:
+        model_cfg["vocab_mapping_path"] = str(vocab_map_path)
+
     doc = {
-        "model": {
-            "target_model_path": str(tgt_dir),
-            "draft_model_config": str(cf_cfg_path),
-            "draft_checkpoint_path": str(init_cf),
-            "vocab_mapping_path": str(vocab_map_path),
-            "target_backend": "sglang",
-            "embedding_key": tgt_ek,
-            "lm_head_key": tgt_hk,
-            "torch_dtype": "bfloat16",
-            "load_target_embedding": bool(d_t == d_s),
-        },
+        "model": model_cfg,
         "data": {
             "hidden_states_path": str(args.hidden_states_dir),
             "max_length": args.max_length,
@@ -197,7 +203,10 @@ def main():
         "tracking": {"report_to": "none"},
         "run_id": rid,
         "output_dir": str(work / "runs" / rid),
-        "deployment": {"mode": "local_colocated", "trainer": {"nnodes": 1, "nproc_per_node": args.nproc}},
+        "deployment": {
+            "mode": "local_colocated",
+            "trainer": {"nnodes": 1, "nproc_per_node": args.nproc, "master_port": args.master_port},
+        },
     }
     yp = cfg_dir / f"{rid}.yaml"
     yp.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")

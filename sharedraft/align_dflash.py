@@ -23,7 +23,7 @@ import torch
 import yaml
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 from sharedraft.utils import (
     build_dflash_yaml,
@@ -33,6 +33,7 @@ from sharedraft.utils import (
     inspect_model_meta,
     linear_cka,
     load_embed_and_head,
+    load_hf_model,
 )
 
 
@@ -119,6 +120,7 @@ def main():
     ap.add_argument("--micro-bs", type=int, default=2)
     ap.add_argument("--eff-bs", type=int, default=32)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--master-port", type=int, default=29891)
     ap.add_argument("--no-fc-renorm", action="store_true")
     ap.add_argument("--no-freq-out", action="store_true")
     ap.add_argument("--device-map-auto", action="store_true")
@@ -145,7 +147,12 @@ def main():
     tok_tgt = AutoTokenizer.from_pretrained(tgt_dir, trust_remote_code=True)
     tgt_raw_cfg = json.loads((tgt_dir / "config.json").read_text(encoding="utf-8"))
     src_draft_cfg = json.loads((src_draft / "config.json").read_text(encoding="utf-8"))
-    src_mask_tid = int((src_draft_cfg.get("dflash_config") or {}).get("mask_token_id"))
+    src_mask_raw = (
+        (src_draft_cfg.get("dflash_config") or {}).get("mask_token_id")
+        or src_draft_cfg.get("mask_token_id")
+        or getattr(tok_src, "mask_token_id", None)
+    )
+    src_mask_tid = int(src_mask_raw) if src_mask_raw is not None else -1
     mask_tid = resolve_mask_token_id(src_v, tgt_v, src_mask_tid, tgt_raw_cfg, tok_tgt)
 
     tc_raw = tgt_raw_cfg.get("text_config", tgt_raw_cfg)
@@ -215,8 +222,11 @@ def main():
         out_m["weighted_centered"] = False
     out_proj_w = W_out.contiguous().to(torch.bfloat16)
 
-    with safe_open(str(src_base / src_wm[src_ek]), framework="pt", device="cpu") as f:
-        src_mask_vec = f.get_tensor(src_ek)[src_mask_tid].float()
+    if src_mask_tid >= 0:
+        with safe_open(str(src_base / src_wm[src_ek]), framework="pt", device="cpu") as f:
+            src_mask_vec = f.get_tensor(src_ek)[src_mask_tid].float()
+    else:
+        src_mask_vec = None
     del E_t, H_t, E_s, H_s
     gc.collect()
 
@@ -225,9 +235,7 @@ def main():
         cal_files = sorted(glob.glob(os.path.join(args.target_cal_hs_dir, "cal_*.ckpt")))
         if len(cal_files) < 32:
             raise RuntimeError(f"Expected >= 32 cal_*.ckpt files in {args.target_cal_hs_dir}, got {len(cal_files)}")
-        m_src = AutoModelForCausalLM.from_pretrained(
-            str(src_base), torch_dtype=torch.bfloat16, device_map={"": "cuda:0"}, trust_remote_code=True
-        ).eval()
+        m_src = load_hf_model(src_base, device_map_auto=False)
         lm_src = get_backbone(m_src)
         in_dev = next(lm_src.parameters()).device
         tgt_cats, src_cats, doc_ids_list = [], [], []
@@ -280,13 +288,7 @@ def main():
                 tot_m += len(idx_t)
 
         def _extract_hs(mdir: Path, lids: list[int], is_tgt: bool):
-            dmap = "auto" if (is_tgt and args.device_map_auto and torch.cuda.device_count() > 1) else {"": "cuda:0"}
-            lkw = dict(torch_dtype=torch.bfloat16, device_map=dmap, trust_remote_code=True)
-            try:
-                m = AutoModelForCausalLM.from_pretrained(str(mdir), **lkw).eval()
-            except ValueError:
-                from transformers import AutoModelForImageTextToText
-                m = AutoModelForImageTextToText.from_pretrained(str(mdir), **lkw).eval()
+            m = load_hf_model(mdir, device_map_auto=(is_tgt and args.device_map_auto))
             lm = get_backbone(m)
             in_dev = next(lm.parameters()).device
             cats, dids = [], []
@@ -329,7 +331,8 @@ def main():
     sd_cf["out_proj.weight"] = out_proj_w
     (init_cf / "config.json").write_text(json.dumps(io_cfg, indent=2) + "\n", encoding="utf-8")
     save_file(sd_cf, str(init_cf / "model.safetensors"))
-    torch.save(src_mask_vec.cpu().contiguous(), str(init_cf / "src_mask_embed.pt"))
+    if src_mask_vec is not None:
+        torch.save(src_mask_vec.cpu().contiguous(), str(init_cf / "src_mask_embed.pt"))
 
     # 4. Write ready-to-run SpecForge YAML
     train_yaml = build_dflash_yaml(
@@ -354,6 +357,7 @@ def main():
         micro_bs=args.micro_bs,
         eff_bs=args.eff_bs,
         seed=args.seed,
+        master_port=args.master_port,
     )
     yaml_path = cfg_dir / f"{args.tag}_sharedraft.yaml"
     yaml_path.write_text(yaml.safe_dump(train_yaml, sort_keys=False), encoding="utf-8")

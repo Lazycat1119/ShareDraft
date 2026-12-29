@@ -30,6 +30,36 @@ def get_backbone(model: torch.nn.Module) -> torch.nn.Module:
     return cur
 
 
+def load_hf_model(
+    model_path: str | Path,
+    *,
+    device_map_auto: bool = False,
+    device_map: Optional[object] = None,
+    trust_remote_code: bool = True,
+) -> torch.nn.Module:
+    """Load a HuggingFace CausalLM or VLM (e.g., Qwen3.5 / Gemma-3) in bf16 eval mode."""
+    from transformers import AutoModelForCausalLM
+
+    if device_map is not None:
+        dmap = device_map
+    elif device_map_auto and torch.cuda.device_count() > 1:
+        dmap = "auto"
+    else:
+        dmap = {"": "cuda:0"} if torch.cuda.is_available() else {"": "cpu"}
+
+    load_kw = dict(
+        torch_dtype=torch.bfloat16,
+        device_map=dmap,
+        trust_remote_code=trust_remote_code,
+    )
+    try:
+        return AutoModelForCausalLM.from_pretrained(str(model_path), **load_kw).eval()
+    except ValueError:
+        from transformers import AutoModelForImageTextToText
+
+        return AutoModelForImageTextToText.from_pretrained(str(model_path), **load_kw).eval()
+
+
 def load_weights_any(model_dir: Path) -> Dict[str, torch.Tensor]:
     """Load safetensors or PyTorch weights from a HuggingFace checkpoint directory."""
     sf = model_dir / "model.safetensors"

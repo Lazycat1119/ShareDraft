@@ -10,9 +10,8 @@ import time
 from pathlib import Path
 
 import torch
-from transformers import AutoModelForCausalLM
 
-from sharedraft.utils import get_backbone
+from sharedraft.utils import get_backbone, load_hf_model
 
 
 def has_consecutive_supervised_tokens(loss_mask: torch.Tensor) -> bool:
@@ -60,12 +59,11 @@ def main():
         dev = "cuda:0" if torch.cuda.device_count() <= 1 else f"cuda:{args.rank}"
         dmap = {"": dev}
 
-    load_kw = dict(torch_dtype=torch.bfloat16, device_map=dmap, trust_remote_code=args.trust_remote_code)
-    try:
-        model = AutoModelForCausalLM.from_pretrained(args.model_path, **load_kw).eval()
-    except ValueError:
-        from transformers import AutoModelForImageTextToText
-        model = AutoModelForImageTextToText.from_pretrained(args.model_path, **load_kw).eval()
+    model = load_hf_model(
+        args.model_path,
+        device_map=dmap,
+        trust_remote_code=args.trust_remote_code,
+    )
 
     lm = get_backbone(model)
     in_dev = next(lm.parameters()).device

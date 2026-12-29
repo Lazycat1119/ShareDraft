@@ -1,16 +1,17 @@
 diff --git a/specforge/modeling/draft/dflash.py b/specforge/modeling/draft/dflash.py
 --- a/specforge/modeling/draft/dflash.py
 +++ b/specforge/modeling/draft/dflash.py
-@@ -699,11 +699,28 @@
+@@ -698,12 +698,33 @@
+         self.norm = kernels.make_rms_norm(config.hidden_size, config.rms_norm_eps)
          self.rotary_emb = Qwen3RotaryEmbedding(
              _rope_config(config, self.attention_mode)
-         )
++        )
 +        target_hidden_size = getattr(config, "target_hidden_size", None)
 +        use_io_adapters = bool(getattr(config, "use_io_adapters", False))
 +        has_dim_adapter = use_io_adapters or (
 +            target_hidden_size is not None
 +            and int(target_hidden_size) != int(config.hidden_size)
-+        )
+         )
 +        adapter_target_dim = (
 +            int(target_hidden_size)
 +            if target_hidden_size is not None
@@ -26,12 +27,16 @@ diff --git a/specforge/modeling/draft/dflash.py b/specforge/modeling/draft/dflas
              bias=False,
          )
 +        if has_dim_adapter:
-+            self.emb_proj = nn.Linear(adapter_target_dim, config.hidden_size, bias=False)
-+            self.out_proj = nn.Linear(config.hidden_size, adapter_target_dim, bias=False)
++            self.emb_proj = nn.Linear(
++                adapter_target_dim, config.hidden_size, bias=False
++            )
++            self.out_proj = nn.Linear(
++                config.hidden_size, adapter_target_dim, bias=False
++            )
          self.hidden_norm = kernels.make_rms_norm(
              config.hidden_size, config.rms_norm_eps
          )
-@@ -780,7 +797,11 @@
+@@ -778,7 +799,11 @@
          use_cache: bool = False,
          **kwargs,
      ) -> CausalLMOutputWithPast:
@@ -44,7 +49,7 @@ diff --git a/specforge/modeling/draft/dflash.py b/specforge/modeling/draft/dflas
          target_hidden = self.hidden_norm(self.fc(target_hidden))
          position_embeddings = self.rotary_emb(hidden_states, position_ids)
          for layer_type, layer in zip(self.layer_types, self.layers):
-@@ -799,7 +820,10 @@
+@@ -797,7 +822,10 @@
                  position_embeddings=position_embeddings,
                  **kwargs,
              )
@@ -53,10 +58,13 @@ diff --git a/specforge/modeling/draft/dflash.py b/specforge/modeling/draft/dflas
 +        if hasattr(self, "out_proj"):
 +            out = self.out_proj(out)
 +        return out
+ 
+     @torch.inference_mode()
+     def spec_generate(
 diff --git a/specforge/training/assembly.py b/specforge/training/assembly.py
 --- a/specforge/training/assembly.py
 +++ b/specforge/training/assembly.py
-@@ -124,6 +124,79 @@
+@@ -124,6 +124,80 @@
              f"the resolved draft config builds "
              f"{type(draft_model).__name__}"
          )
@@ -67,12 +75,25 @@ diff --git a/specforge/training/assembly.py b/specforge/training/assembly.py
 +    trainable_prefixes = [p.strip() for p in raw_prefixes.split(",") if p.strip()]
 +    if trainable_prefixes:
 +        matched_names = []
++        trainable_numel = 0
++        total_numel = 0
 +        for name, param in draft_model.named_parameters():
++            total_numel += param.numel()
 +            keep = any(name.startswith(pref) for pref in trainable_prefixes)
 +            param.requires_grad = keep
 +            if keep:
 +                matched_names.append(name)
-+        assert matched_names, f"SPECFORGE_TRAINABLE_PREFIXES={trainable_prefixes!r} matched 0 parameters!"
++                trainable_numel += param.numel()
++        assert matched_names, (
++            f"SPECFORGE_TRAINABLE_PREFIXES={trainable_prefixes!r} matched 0 parameters!"
++        )
++        if not dist.is_available() or not dist.is_initialized() or dist.get_rank() == 0:
++            print(
++                f"[_load_draft] SPECFORGE_TRAINABLE_PREFIXES={trainable_prefixes}: "
++                f"matched {len(matched_names)} tensors ({trainable_numel}/{total_numel} params): "
++                f"{matched_names}",
++                flush=True,
++            )
 +
 +    lora_rank = int(os.environ.get("SPECFORGE_DRAFTER_LORA_RANK", "0") or "0")
 +    if lora_rank > 0:
@@ -86,6 +107,7 @@ diff --git a/specforge/training/assembly.py b/specforge/training/assembly.py
 +                self.base.weight.requires_grad = False
 +                if self.base.bias is not None:
 +                    self.base.bias.requires_grad = False
++                self.r = r
 +                self.scaling = float(alpha) / float(r)
 +                self.lora_A = nn.Linear(base.in_features, r, bias=False, dtype=base.weight.dtype, device=base.weight.device)
 +                self.lora_B = nn.Linear(r, base.out_features, bias=False, dtype=base.weight.dtype, device=base.weight.device)
@@ -96,36 +118,63 @@ diff --git a/specforge/training/assembly.py b/specforge/training/assembly.py
 +                return self.base(x) + self.lora_B(self.lora_A(x)) * self.scaling
 +
 +        lora_alpha = float(os.environ.get("SPECFORGE_DRAFTER_LORA_ALPHA", str(lora_rank * 2)))
-+        io_prefs = tuple(x.strip() for x in os.environ.get("SPECFORGE_LORA_IO_PREFIXES", "fc.,hidden_norm.,emb_proj.,out_proj.").split(",") if x.strip())
++        io_pref_raw = os.environ.get("SPECFORGE_LORA_IO_PREFIXES", "fc.,hidden_norm.,emb_proj.,out_proj.")
++        io_prefs = tuple(x.strip() for x in io_pref_raw.split(",") if x.strip())
 +        for name, param in draft_model.named_parameters():
 +            param.requires_grad = bool(io_prefs and name.startswith(io_prefs))
 +
 +        target_suffixes = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
++        replaced = 0
 +        for mod_name, mod in list(draft_model.named_modules()):
 +            if not mod_name.startswith("layers.") or "." not in mod_name:
 +                continue
 +            parent_name, child_name = mod_name.rsplit(".", 1)
 +            if child_name in target_suffixes and isinstance(mod, nn.Linear):
-+                setattr(draft_model.get_submodule(parent_name), child_name, DrafterLoRALinear(mod, lora_rank, lora_alpha))
++                parent = draft_model.get_submodule(parent_name)
++                setattr(parent, child_name, DrafterLoRALinear(mod, lora_rank, lora_alpha))
++                replaced += 1
++
++        tr_params = sum(p.numel() for p in draft_model.parameters() if p.requires_grad)
++        tot_params = sum(p.numel() for p in draft_model.parameters())
++        if not dist.is_available() or not dist.is_initialized() or dist.get_rank() == 0:
++            print(
++                f"[_load_draft] SPECFORGE_DRAFTER_LORA_RANK={lora_rank} alpha={lora_alpha}: "
++                f"wrapped {replaced} linears, trainable={tr_params}/{tot_params} params ({100.0*tr_params/max(tot_params,1):.2f}%)",
++                flush=True,
++            )
      return draft_config, draft_model
+ 
+ 
 diff --git a/specforge/optimizer.py b/specforge/optimizer.py
 --- a/specforge/optimizer.py
 +++ b/specforge/optimizer.py
-@@ -26,11 +26,41 @@
+@@ -1,4 +1,5 @@
+ import logging
++import os
+ 
+ import torch
+ import torch.distributed as dist
+@@ -26,7 +27,12 @@
      ):
+         # defaults copied from EAGLE traineagle3 ds_config.json
          self.model = model
 -        self.model_params = [p for p in model.parameters() if p.requires_grad]
 +        named_trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
 +        self.model_params = [p for _, p in named_trainable]
++        assert len(self.model_params) > 0, "BF16Optimizer found 0 trainable parameters!"
++        trainable_prefixes = [
++            p.strip() for p in os.environ.get("SPECFORGE_TRAINABLE_PREFIXES", "").split(",") if p.strip()
++        ]
          self.max_grad_norm = max_grad_norm
          self.offload_master = bool(offload_master)
          self.fp32_params = [
-             (p.detach().to(device="cpu", dtype=torch.float32).clone() if self.offload_master else p.detach().clone().to(torch.float32))
-             for p in self.model_params
+@@ -39,9 +45,42 @@
          ]
          for mp in self.fp32_params:
              mp.requires_grad = True
--        self.optimizer = torch.optim.AdamW(self.fp32_params, lr=lr, betas=(0.9, 0.999), weight_decay=weight_decay)
+-        self.optimizer = torch.optim.AdamW(
+-            self.fp32_params, lr=lr, betas=(0.9, 0.999), weight_decay=weight_decay
+-        )
 +        beta2 = float(os.environ.get("SPECFORGE_ADAM_BETA2", "0.999"))
 +        body_lr_scale_raw = os.environ.get("SPECFORGE_BODY_LR_SCALE", "").strip()
 +        if body_lr_scale_raw:
@@ -140,17 +189,32 @@ diff --git a/specforge/optimizer.py b/specforge/optimizer.py
 +            )
 +            iface_fp32, body_fp32 = [], []
 +            for (n, _), mp in zip(named_trainable, self.fp32_params):
-+                (iface_fp32 if any(n.startswith(pr) or (".fc." in n) for pr in iface_prefs) else body_fp32).append(mp)
++                if any(n.startswith(pr) or (".fc." in n) for pr in iface_prefs):
++                    iface_fp32.append(mp)
++                else:
++                    body_fp32.append(mp)
 +            pgs = []
 +            if iface_fp32:
 +                pgs.append({"params": iface_fp32, "lr": lr})
 +            if body_fp32:
 +                pgs.append({"params": body_fp32, "lr": lr * body_lr_scale})
-+            self.optimizer = torch.optim.AdamW(pgs, lr=lr, betas=(0.9, beta2), weight_decay=weight_decay)
++            self.optimizer = torch.optim.AdamW(
++                pgs, lr=lr, betas=(0.9, beta2), weight_decay=weight_decay
++            )
++            if not dist.is_available() or not dist.is_initialized() or dist.get_rank() == 0:
++                print(
++                    f"[BF16Optimizer DIFF-LR] iface_tensors={len(iface_fp32)} lr={lr}, "
++                    f"body_tensors={len(body_fp32)} lr={lr * body_lr_scale:.2e}",
++                    flush=True,
++                )
 +        else:
-+            self.optimizer = torch.optim.AdamW(self.fp32_params, lr=lr, betas=(0.9, beta2), weight_decay=weight_decay)
-@@ -95,6 +125,9 @@
-         sched_kwargs = {
++            self.optimizer = torch.optim.AdamW(
++                self.fp32_params, lr=lr, betas=(0.9, beta2), weight_decay=weight_decay
++            )
+         self.last_grad_norm = None
+         self._grad_norm_process_group = None
+         self._reduce_grad_norm_across_ranks = True
+@@ -59,7 +98,18 @@
              "total_steps": total_steps,
              "warmup_steps": int(warmup_ratio * total_steps),
          }
@@ -158,13 +222,28 @@ diff --git a/specforge/optimizer.py b/specforge/optimizer.py
 +            min_lr_ratio = 0.0 if body_lr_scale_raw else float(os.environ.get("SPECFORGE_COSINE_MIN_LR_RATIO", "0.0"))
 +            sched_kwargs["eta_min"] = lr * min_lr_ratio
          self.scheduler = scheduler_types[lr_scheduler](self.optimizer, **sched_kwargs)
++        if not dist.is_available() or not dist.is_initialized() or dist.get_rank() == 0:
++            print(
++                f"[BF16Optimizer] trainable_tensors={len(self.model_params)}, "
++                f"trainable_params={sum(p.numel() for p in self.model_params)}, "
++                f"prefixes={trainable_prefixes or 'ALL'}, beta2={beta2}, "
++                f"eta_min={sched_kwargs.get('eta_min', 0.0)}",
++                flush=True,
++            )
+ 
+     def configure_grad_norm_reduction(
+         self, *, process_group=None, enabled: bool = True
 diff --git a/specforge/data/template.py b/specforge/data/template.py
 --- a/specforge/data/template.py
 +++ b/specforge/data/template.py
-@@ -314,6 +314,18 @@
- )
- 
- TEMPLATE_REGISTRY.register(
+@@ -310,6 +310,18 @@
+         end_of_turn_token="<｜end▁of▁sentence｜>",
+         parser_type="thinking",
+         enable_thinking=True,
++    ),
++)
++
++TEMPLATE_REGISTRY.register(
 +    name="glm4",
 +    template=ChatTemplate(
 +        assistant_header="<|assistant|>\n",
@@ -173,31 +252,44 @@ diff --git a/specforge/data/template.py b/specforge/data/template.py
 +        end_of_turn_token="<|user|>",
 +        assistant_pattern_type="glm",
 +        ignore_token=["<|user|>"],
-+    ),
-+)
-+
-+TEMPLATE_REGISTRY.register(
-     name="glm-5.2",
-     template=ChatTemplate(
+     ),
+ )
+ 
 diff --git a/specforge/modeling/target/target_utils.py b/specforge/modeling/target/target_utils.py
 --- a/specforge/modeling/target/target_utils.py
 +++ b/specforge/modeling/target/target_utils.py
 @@ -130,8 +130,13 @@
+             except Exception as e:
+                 print(f"Warning: Snapshot download failed or path check failed: {e}")
+ 
+-        # 3. Handle Weight Tying
 -        tie_weights = getattr(config, "tie_word_embeddings", False)
++        # 3. Handle Weight Tying (check text_config fallback & explicit same key for Gemma3/VLMs)
 +        text_cfg_tie = target_text_config(config)
 +        tie_weights = bool(
 +            getattr(config, "tie_word_embeddings", False)
 +            or getattr(text_cfg_tie, "tie_word_embeddings", False)
 +            or (embed_key == lm_head_key)
 +        )
+ 
+         # 4. Load Weights
          instance._load_weights(local_model_path, embed_key, lm_head_key, tie_weights)
-@@ -151,6 +156,16 @@
+@@ -151,6 +156,18 @@
              instance.lm_head.weight.data.div_(float(mup_multiplier))
              instance.lm_head_mup_folded = float(mup_multiplier)
+ 
++        # 4b. Gemma-3 scaled word embedding parity with SGLang Gemma3TextScaledWordEmbedding
++        # (embed_tokens output is scaled by sqrt(hidden_size), lm_head stays UNSCALED)
 +        if getattr(text_config, "model_type", "") in ("gemma3", "gemma3_text"):
 +            import math as _math
 +            _escale = _math.sqrt(int(text_config.hidden_size))
++            # Detach/clone so tied lm_head.weight remains unscaled!
 +            instance.lm_head.weight = nn.Parameter(instance.lm_head.weight.detach().clone())
 +            instance.embed_tokens.weight = nn.Parameter(
 +                (instance.embed_tokens.weight.detach().float() * _escale).to(instance.embed_tokens.weight.dtype)
 +            )
++            print(f"[Gemma3] Applied embed_scale=sqrt({int(text_config.hidden_size)})={_escale:.4f} to embed_tokens only (lm_head unscaled)")
++
+         # 5. Move to Device & Freeze
+         instance.to(device=device, dtype=dtype)
+         instance.eval()

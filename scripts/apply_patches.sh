@@ -18,14 +18,19 @@ done
 
 SGLANG_DIR="$(python3 -c 'import sglang, pathlib; print(pathlib.Path(sglang.__file__).resolve().parent)')"
 echo "[Patch] SGLang directory: $SGLANG_DIR"
-patch -p0 -d "$SGLANG_DIR" --forward $DRY_RUN < "$REPO_DIR/patches/sglang_sharedraft.patch"
+patch -p0 -d "$SGLANG_DIR" --batch --forward $DRY_RUN < "$REPO_DIR/patches/sglang_sharedraft.patch"
 
 if [[ -z "$SPECFORGE_DIR" ]]; then
   SPECFORGE_DIR="$(python3 -c 'import specforge, pathlib; print(pathlib.Path(specforge.__file__).resolve().parent.parent)' 2>/dev/null || true)"
 fi
 if [[ -n "$SPECFORGE_DIR" && -d "$SPECFORGE_DIR/specforge" ]]; then
   echo "[Patch] SpecForge directory: $SPECFORGE_DIR"
-  patch -p1 -d "$SPECFORGE_DIR" --forward $DRY_RUN < "$REPO_DIR/patches/specforge_sharedraft.patch"
+  if [[ ! -f "$SPECFORGE_DIR/specforge/modeling/draft/dflash.py" ]]; then
+    echo "[Error] Expected $SPECFORGE_DIR/specforge/modeling/draft/dflash.py (SpecForge v0.2.x layout)." >&2
+    echo "        See README.md 'Installation' for the tested SpecForge version." >&2
+    exit 1
+  fi
+  patch -p1 -d "$SPECFORGE_DIR" --batch --forward $DRY_RUN < "$REPO_DIR/patches/specforge_sharedraft.patch"
 else
   echo "[Warn] SpecForge not found. Pass --specforge-dir /path/to/SpecForge to patch SpecForge."
 fi
