@@ -59,13 +59,19 @@
 </p>
 
 <details>
-<summary><b>Data Scaling, Multi-Concurrency Crossover & Training Regime Diagnostics</b></summary>
+<summary><b>Data Scaling, Serving Efficiency, Training Regimes & Causal Diagnostics</b></summary>
 <br>
 <p align="center">
   <img src="assets/scaling_concurrency.png" alt="Data Scaling and Multi-Concurrency Crossover" width="96%">
 </p>
 <p align="center">
+  <img src="assets/efficiency_serving.png" alt="Training Efficiency and Shared-Core Multi-Target Serving" width="96%">
+</p>
+<p align="center">
   <img src="assets/attribution_regimes.png" alt="Component Attribution and Training Regimes" width="96%">
+</p>
+<p align="center">
+  <img src="assets/theory_causality.png" alt="Gradual Core Unfreezing and Causal Verification" width="96%">
 </p>
 </details>
 
